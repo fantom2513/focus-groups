@@ -28,10 +28,7 @@ async def create_session(body: SessionCreate):
         rounds_config=body.rounds,
     )
     storage.create_session(session)
-
-    # Запуск фоновой задачи — не блокирует ответ
     asyncio.create_task(session_service.run_session(session.id))
-
     return session
 
 
@@ -64,18 +61,17 @@ def export_session(session_id: str, format: str = Query(default="json")):
 
     # Markdown
     hyp = storage.get_hypothesis(s.hypothesis_id)
-    lines = [f"# Результаты фокус-группы\n"]
+    lines = ["# Результаты фокус-группы\n"]
     if hyp:
         lines.append(f"**Гипотеза:** {hyp.title}")
         lines.append(f"**Тип:** {hyp.type}\n")
-
     lines.append(f"**Модель:** {s.model_used}  |  **Время:** {s.duration_ms} мс\n")
     lines.append("---\n")
 
     for r in s.transcript:
         lines.append(f"## Раунд {r.round_number}")
         if r.moderator_opening:
-            lines.append(f"*Модератор (вступление):* {r.moderator_opening}\n")
+            lines.append(f"*Модератор:* {r.moderator_opening}\n")
         for utt in r.utterances:
             lines.append(f"### {utt.speaker} [{utt.emotional_reaction}]")
             lines.append(utt.text)
@@ -89,40 +85,61 @@ def export_session(session_id: str, format: str = Query(default="json")):
                     lines.append(f"- {cond}")
             lines.append("")
         if r.moderator_closing:
-            lines.append(f"*Модератор (заключение):* {r.moderator_closing}\n")
+            lines.append(f"*Модератор (итог):* {r.moderator_closing}\n")
         lines.append("---\n")
 
     if s.summary:
-        lines.append("## Итоговое резюме\n")
-        for seg in s.summary.per_segment:
+        sm = s.summary
+        lines.append("## Исследовательский отчёт\n")
+
+        if sm.research_question:
+            lines.append(f"**Вопрос исследования:** {sm.research_question}\n")
+
+        if sm.tensions:
+            lines.append("### Противоречия и напряжения")
+            for t in sm.tensions:
+                lines.append(f"- {t}")
+            lines.append("")
+
+        if sm.themes:
+            lines.append("### Ключевые темы")
+            for th in sm.themes:
+                lines.append(f"- {th}")
+            lines.append("")
+
+        for seg in sm.per_segment:
             lines.append(f"### {seg.segment_id} — {seg.segment_label}")
-            lines.append(f"**Предпочтительный вариант:** {seg.preferred_variant}")
-            if seg.key_insights:
-                lines.append("\n**Ключевые инсайты:**")
-                for ins in seg.key_insights:
-                    lines.append(f"- {ins}")
-            if seg.main_objections:
-                lines.append("\n**Главные возражения:**")
-                for obj in seg.main_objections:
-                    lines.append(f"- {obj}")
+            if seg.leaning:
+                lines.append(f"*Склонялись к:* {seg.leaning}")
+            if seg.signals:
+                lines.append("\n**Сигналы:**")
+                for sig in seg.signals:
+                    lines.append(f"- {sig}")
+            if seg.concerns:
+                lines.append("\n**Опасения:**")
+                for con in seg.concerns:
+                    lines.append(f"- {con}")
             lines.append("")
 
-        lines.append(f"### Общая рекомендация\n{s.summary.overall_recommendation}\n")
-
-        if s.summary.conflicts_between_segments:
-            lines.append("### Конфликты между сегментами")
-            for c in s.summary.conflicts_between_segments:
-                lines.append(f"- {c}")
+        if sm.what_this_shows:
+            lines.append("### Что показывает исследование")
+            for item in sm.what_this_shows:
+                lines.append(f"- {item}")
             lines.append("")
 
-        if s.summary.suggested_next_steps:
+        if sm.what_this_cannot_show:
+            lines.append("### Что исследование не может показать")
+            for item in sm.what_this_cannot_show:
+                lines.append(f"- {item}")
+            lines.append("")
+
+        if sm.next_steps:
             lines.append("### Следующие шаги")
-            for step in s.summary.suggested_next_steps:
+            for step in sm.next_steps:
                 lines.append(f"- {step}")
 
-    md_content = "\n".join(lines)
     return PlainTextResponse(
-        content=md_content,
+        content="\n".join(lines),
         headers={
             "Content-Type": "text/markdown; charset=utf-8",
             "Content-Disposition": f'attachment; filename="session_{session_id[:8]}.md"',

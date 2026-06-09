@@ -1,10 +1,6 @@
 """
 Оркестрация сессии фокус-группы.
 run_session() запускается как asyncio.create_task() — не блокирует HTTP.
-
-LLM-вызовы идут через VLLMClient + execute_with_retry — тот же паттерн,
-что и в umux-api summary_service (коннектор + ретраи + structured-output
-fallback + дружелюбные сообщения об ошибках).
 """
 from __future__ import annotations
 
@@ -15,21 +11,17 @@ from typing import Optional
 from ..config import settings
 from ..schemas import (
     Session, SessionStatus, TranscriptRound,
-    PersonaUtterance, SessionSummary, SegmentSummary,
-    LLMRound, LLMSummary, EmotionalReaction,
+    PersonaUtterance, PersonaVote, SessionSummary, SegmentSignals,
+    LLMRound, LLMFinalRoundAB, LLMDiscoverySummary, LLMABSummary,
+    EmotionalReaction,
 )
-from ..infrastructure.llm.client import VLLMClient, LLMError
+from ..infrastructure.llm.client import VLLMClient, LLMError, ResponseFormatMode
 from ..infrastructure.llm.retry import execute_with_retry
 from .. import storage
 from .. import prompt_builder
 
 logger = logging.getLogger(__name__)
 
-
-# ---------------------------------------------------------------------------
-# Пользовательские сообщения об ошибках LLM (не содержат технических деталей —
-# те остаются только в логах). Перенос паттерна из umux summary_service.
-# ---------------------------------------------------------------------------
 _LLM_ERROR_MESSAGES: dict[str, str] = {
     "TIMEOUT": "Превышено время ожидания ответа от модели",
     "HTTP_ERROR": "Ошибка соединения с LLM-сервисом",
@@ -44,60 +36,61 @@ def _user_error_message(exc: LLMError) -> str:
     return _LLM_ERROR_MESSAGES.get(exc.code, "Ошибка генерации, попробуйте позже")
 
 
-def _make_client(structured_output: Optional[bool] = None) -> VLLMClient:
+def _make_client(mode: ResponseFormatMode = "json_schema") -> VLLMClient:
+    # Если VLLM_STRUCTURED_OUTPUT=false — сразу уходим в none
+    effective_mode: ResponseFormatMode = mode if settings.llm_structured_output else "none"
     return VLLMClient(
         url=settings.llm_url,
         model=settings.llm_model,
         api_key=settings.llm_api_key,
         timeout=settings.llm_timeout_seconds,
         temperature=settings.llm_temperature,
-        structured_output=settings.llm_structured_output if structured_output is None else structured_output,
+        response_format_mode=effective_mode,
         ssl_verify=settings.llm_ssl_verify,
     )
 
 
 async def _complete_with_fallback(client: VLLMClient, prompt: str, schema, system: str | None = None):
-    """complete_json с retry + structured-output fallback (паттерн из umux summary_service).
+    """json_schema → json_object → prompt-only.
 
-    Если модель не поддерживает structured_output (HTTP 422), пересоздаём клиент
-    в prompt-only режиме и повторяем весь retry-цикл.
+    minimax2.7 и подобные могут не поддерживать json_schema (но возвращают 200, не 422),
+    при этом поддерживают json_object. Цепочка покрывает этот случай.
     """
-    try:
-        return await execute_with_retry(
-            lambda: client.complete_json(prompt, schema, system=system),
-            max_attempts=3,
-        )
-    except LLMError as exc:
-        if exc.code != "STRUCTURED_OUTPUT_UNSUPPORTED":
-            raise
-        logger.warning("LLM structured_output не поддерживается, fallback prompt-only")
-        fallback = _make_client(structured_output=False)
-        try:
-            return await execute_with_retry(
-                lambda: fallback.complete_json(prompt, schema, system=system),
-                max_attempts=3,
-            )
-        finally:
-            await fallback.aclose()
+    _FALLBACK_CHAIN: list[ResponseFormatMode] = ["json_schema", "json_object", "none"]
+
+    for i, mode in enumerate(_FALLBACK_CHAIN):
+        if mode == client.response_format_mode or (i == 0 and client.response_format_mode == "json_schema"):
+            c = client if mode == client.response_format_mode else _make_client(mode)
+            try:
+                result = await execute_with_retry(
+                    lambda _c=c: _c.complete_json(prompt, schema, system=system),
+                    max_attempts=2 if mode != "json_schema" else 3,
+                )
+                if c is not client:
+                    await c.aclose()
+                return result
+            except LLMError as exc:
+                if c is not client:
+                    await c.aclose()
+                if exc.code in ("STRUCTURED_OUTPUT_UNSUPPORTED", "SCHEMA_MISMATCH") and i < len(_FALLBACK_CHAIN) - 1:
+                    logger.warning("LLM fallback %s → %s (%s)", mode, _FALLBACK_CHAIN[i + 1], exc.code)
+                    continue
+                raise
+    raise LLMError("SCHEMA_MISMATCH", "All response_format modes exhausted")
 
 
 def _build_utterances(llm_round: LLMRound, persona_map: dict[str, str]) -> list[PersonaUtterance]:
-    """Конвертирует LLMRound.persona_turns в список PersonaUtterance."""
     result = []
     for turn in llm_round.persona_turns:
-        # Ищем persona_id по имени (нечувствительно к регистру)
         persona_id = ""
         for pid, pname in persona_map.items():
             if pname.lower() in turn.persona_label.lower() or turn.persona_label.lower() in pname.lower():
                 persona_id = pid
                 break
-
-        # Убеждаемся что emotional_reaction — корректный enum
         try:
             reaction = EmotionalReaction(turn.emotional_reaction)
         except ValueError:
             reaction = EmotionalReaction.neutral
-
         result.append(PersonaUtterance(
             speaker=turn.persona_label,
             persona_id=persona_id,
@@ -109,40 +102,113 @@ def _build_utterances(llm_round: LLMRound, persona_map: dict[str, str]) -> list[
     return result
 
 
-def _build_summary(llm_summary: LLMSummary) -> SessionSummary:
-    per_segment = [
-        SegmentSummary(
-            segment_id=s.segment_id,
-            segment_label=s.segment_label,
-            preferred_variant=s.preferred_variant,
-            key_insights=s.key_insights,
-            main_objections=s.main_objections,
-        )
-        for s in llm_summary.per_segment
-    ]
+def _aggregate_votes(
+    votes: list[PersonaVote],
+    total_participants: int,
+) -> tuple[str, str, dict[str, int], list[str]]:
+    """Агрегирует голоса в коде — никакого LLM-пересчёта.
+
+    B2: ничья → нет победителя, уверенность low.
+    B3: уверенность из объективных сигналов (отрыв, полнота данных).
+    Returns: (winner, confidence, vote_counts, missing_labels)
+    """
+    vote_counts: dict[str, int] = {}
+    for v in votes:
+        vote_counts[v.winner] = vote_counts.get(v.winner, 0) + 1
+
+    total_votes = sum(vote_counts.values())
+    missing_count = max(0, total_participants - total_votes)
+
+    if not vote_counts:
+        return "", "low", {}, []
+
+    top = sorted(vote_counts.items(), key=lambda x: -x[1])
+
+    # B2: ничья — явного победителя нет
+    is_tie = len(top) >= 2 and top[0][1] == top[1][1]
+    if is_tie:
+        return "", "low", vote_counts, []
+
+    winner = top[0][0]
+    winner_share = top[0][1] / total_votes if total_votes else 0
+
+    # B3: уверенность из объективных сигналов
+    if missing_count > 0:
+        confidence = "low"          # потерянный голос мог изменить исход
+    elif winner_share >= 0.75:
+        confidence = "high"
+    elif winner_share >= 0.6:
+        confidence = "medium"
+    else:
+        confidence = "low"
+
+    return winner, confidence, vote_counts, []
+
+
+def _build_discovery_summary(llm: LLMDiscoverySummary) -> SessionSummary:
     return SessionSummary(
-        per_segment=per_segment,
-        overall_recommendation=llm_summary.overall_recommendation,
-        conflicts_between_segments=llm_summary.conflicts_between_segments,
-        suggested_next_steps=llm_summary.suggested_next_steps,
+        summary_type="discovery",
+        research_question=llm.research_question,
+        per_segment=[
+            SegmentSignals(
+                segment_id=s.segment_id,
+                segment_label=s.segment_label,
+                signals=s.signals,
+                concerns=s.concerns,
+                leaning=s.leaning,
+            )
+            for s in llm.per_segment
+        ],
+        themes=llm.themes,
+        tensions=llm.tensions,
+        what_this_shows=llm.what_this_shows,
+        what_this_cannot_show=llm.what_this_cannot_show,
+        next_steps=llm.next_steps,
+    )
+
+
+def _build_ab_summary(
+    votes: list[PersonaVote],
+    llm: LLMABSummary,
+    total_participants: int,
+) -> SessionSummary:
+    winner, confidence, vote_counts, unstable = _aggregate_votes(votes, total_participants)
+    return SessionSummary(
+        summary_type="ab",
+        winner=winner,
+        confidence=confidence,
+        vote_counts=vote_counts,
+        votes=votes,
+        unstable_personas=unstable,
+        why_it_worked=llm.why_it_worked,
+        what_didnt_work=llm.what_didnt_work,
+        per_segment=[
+            SegmentSignals(
+                segment_id=s.segment_id,
+                segment_label=s.segment_label,
+                signals=s.signals,
+                concerns=s.concerns,
+                leaning=s.leaning,
+            )
+            for s in llm.per_segment
+        ],
+        risks=llm.risks,
+        recommendation=llm.recommendation,
+        what_this_cannot_show=llm.what_this_cannot_show,
+        total_participants_expected=total_participants,
     )
 
 
 async def run_session(session_id: str) -> None:
-    """
-    Основная логика сессии. Запускается как фоновая задача.
-    При любой ошибке переводит сессию в статус failed — сервис не падает.
-    """
     session: Optional[Session] = storage.get_session(session_id)
     if session is None:
         return
 
     t_start = time.monotonic()
-    client = _make_client()
+    client = _make_client("json_schema")
 
     try:
         try:
-            # ── Загрузка данных ──────────────────────────────────────────
             hypothesis = storage.get_hypothesis(session.hypothesis_id)
             if hypothesis is None:
                 raise ValueError(f"Гипотеза {session.hypothesis_id} не найдена")
@@ -156,47 +222,58 @@ async def run_session(session_id: str) -> None:
             if not personas:
                 raise ValueError("Не найдено ни одной персоны")
 
-            # Словарь id → имя для маппинга реплик
             persona_map = {p.id: p.name for p in personas}
+            is_ab = len(hypothesis.variants) > 1
 
-            # ── Статус: running ──────────────────────────────────────────
             session.status = SessionStatus.running
             session.model_used = settings.llm_model
             storage.update_session(session)
 
-            # ── Системный промпт (один раз для всей сессии) ──────────────
             system_prompt = prompt_builder.build_system_prompt(product, personas)
 
-            # ── Цикл раундов ─────────────────────────────────────────────
+            # ── Раунды ────────────────────────────────────────────────────
+            final_votes: list[PersonaVote] = []
+
             for round_num in range(1, session.rounds_config + 1):
                 user_prompt = prompt_builder.build_round_prompt(
                     round_number=round_num,
                     hypothesis=hypothesis,
                     transcript=session.transcript,
                 )
+                is_final = (round_num == session.rounds_config)
 
-                llm_round: LLMRound = await _complete_with_fallback(
-                    client, user_prompt, LLMRound, system=system_prompt,
-                )
+                # Финальный раунд A/B использует расширенную схему с голосованием
+                if is_ab and is_final:
+                    llm_final: LLMFinalRoundAB = await _complete_with_fallback(
+                        client, user_prompt, LLMFinalRoundAB, system=system_prompt,
+                    )
+                    utterances = _build_utterances(llm_final, persona_map)
+                    final_votes = llm_final.votes
+                    session.transcript.append(TranscriptRound(
+                        round_number=round_num,
+                        moderator_opening=llm_final.moderator_opening,
+                        utterances=utterances,
+                        moderator_closing=llm_final.moderator_closing,
+                    ))
+                else:
+                    llm_round: LLMRound = await _complete_with_fallback(
+                        client, user_prompt, LLMRound, system=system_prompt,
+                    )
+                    utterances = _build_utterances(llm_round, persona_map)
+                    session.transcript.append(TranscriptRound(
+                        round_number=round_num,
+                        moderator_opening=llm_round.moderator_opening,
+                        utterances=utterances,
+                        moderator_closing=llm_round.moderator_closing,
+                    ))
 
-                utterances = _build_utterances(llm_round, persona_map)
-
-                transcript_round = TranscriptRound(
-                    round_number=round_num,
-                    moderator_opening=llm_round.moderator_opening,
-                    utterances=utterances,
-                    moderator_closing=llm_round.moderator_closing,
-                )
-                session.transcript.append(transcript_round)
-
-                # Сохраняем промежуточный результат — UI видит прогресс
                 storage.update_session(session)
 
-            # ── Summary (отдельный вызов, роль аналитика) ────────────────
+            # ── Summary ───────────────────────────────────────────────────
             summary_system = (
-                "Ты — аналитик исследований пользователей. Анализируй синтетический транскрипт "
-                "фокус-группы и формируй структурированный аналитический отчёт. "
-                "Не приписывай результатам статистическую значимость."
+                "Ты — UX-исследователь, пишущий аналитический отчёт. "
+                "Не приписывай результатам статистическую значимость. "
+                "Твоя роль: доказательства и инсайты, не решения за команду."
             )
             summary_user = prompt_builder.build_summary_prompt(
                 hypothesis=hypothesis,
@@ -204,13 +281,29 @@ async def run_session(session_id: str) -> None:
                 transcript=session.transcript,
             )
 
-            llm_summary: LLMSummary = await _complete_with_fallback(
-                client, summary_user, LLMSummary, system=summary_system,
-            )
+            if is_ab:
+                llm_ab: LLMABSummary = await _complete_with_fallback(
+                    client, summary_user, LLMABSummary, system=summary_system,
+                )
+                session.summary = _build_ab_summary(final_votes, llm_ab, len(personas))
+                logger.info(
+                    "Session %s A/B: winner=%s confidence=%s votes=%s",
+                    session_id[:8], session.summary.winner,
+                    session.summary.confidence, session.summary.vote_counts,
+                )
+            else:
+                llm_disc: LLMDiscoverySummary = await _complete_with_fallback(
+                    client, summary_user, LLMDiscoverySummary, system=summary_system,
+                )
+                session.summary = _build_discovery_summary(llm_disc)
+                logger.info(
+                    "Session %s discovery: rq=%r themes=%d tensions=%d",
+                    session_id[:8],
+                    session.summary.research_question[:60],
+                    len(session.summary.themes),
+                    len(session.summary.tensions),
+                )
 
-            session.summary = _build_summary(llm_summary)
-
-            # ── Завершение ────────────────────────────────────────────────
             session.status = SessionStatus.completed
             session.duration_ms = int((time.monotonic() - t_start) * 1000)
             storage.update_session(session)
@@ -225,7 +318,7 @@ async def run_session(session_id: str) -> None:
                 storage.update_session(session)
 
         except Exception as e:
-            logger.error("Сессия %s: непредвиденная ошибка: %s", session_id, e)
+            logger.error("Сессия %s: непредвиденная ошибка: %s", session_id, e, exc_info=True)
             session = storage.get_session(session_id)
             if session:
                 session.status = SessionStatus.failed

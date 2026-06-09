@@ -1,7 +1,6 @@
 """
 Синтетическая фокус-группа — single-page UI.
-Запуск: streamlit run ui.py
-API задаётся через FOCUS_GROUPS_API_URL (по умолчанию — платформенный сервис через api-gateway).
+Запуск: streamlit run ui/ui.py  |  API: http://localhost:8007
 """
 import os
 import re
@@ -9,6 +8,8 @@ import time
 import random
 import httpx
 import streamlit as st
+
+API = os.getenv("FOCUS_GROUPS_API_URL", "http://localhost:8007/api/focus-groups")
 
 RANDOM_NAMES = [
     "Алексей", "Мария", "Дмитрий", "Елена", "Сергей", "Анна", "Иван", "Наталья",
@@ -20,8 +21,6 @@ def parse_list(text: str) -> list[str]:
     """Разбивает произвольный текст на элементы — по запятой, точке с запятой или переносу."""
     items = re.split(r"[,;\n]+", text)
     return [i.strip() for i in items if i.strip()]
-
-API = os.environ.get("FOCUS_GROUPS_API_URL", "http://localhost:9000/api/focus-groups")
 
 # ─── API helpers ─────────────────────────────────────────────────────────────
 
@@ -97,54 +96,201 @@ def ensure_personas(product_id: str) -> list:
 
 # ─── Результаты ──────────────────────────────────────────────────────────────
 
+def _normalize_summary(s: dict) -> dict:
+    """Приводит старый формат резюме (verdict/suggested_next_steps/key_insights) к новому."""
+    if s is None:
+        return {}
+    out = dict(s)
+    # research_question отсутствовало в старой схеме
+    if not out.get("research_question"):
+        out["research_question"] = ""
+    # tensions ← conflicts_between_segments
+    if not out.get("tensions") and out.get("conflicts_between_segments"):
+        out["tensions"] = out["conflicts_between_segments"]
+    # next_steps ← suggested_next_steps
+    if not out.get("next_steps") and out.get("suggested_next_steps"):
+        out["next_steps"] = out["suggested_next_steps"]
+    # what_this_shows/cannot_show не было — оставляем пустыми
+    # per_segment: signals ← key_insights, concerns ← main_objections
+    normalized_segs = []
+    for seg in out.get("per_segment", []):
+        seg = dict(seg)
+        if not seg.get("signals") and seg.get("key_insights"):
+            seg["signals"] = seg["key_insights"]
+        if not seg.get("concerns") and seg.get("main_objections"):
+            seg["concerns"] = seg["main_objections"]
+        normalized_segs.append(seg)
+    out["per_segment"] = normalized_segs
+    return out
+
+
 def render_compact_result(session: dict):
-    """Компактная карточка итогов — показывается под кнопкой запуска."""
-    s = session.get("summary")
+    """Карточка исследовательских находок — под кнопкой запуска."""
+    s = _normalize_summary(session.get("summary"))
     session_id = session["id"]
     dur = session.get("duration_ms", 0)
 
     with st.container(border=True):
         hdr_col, close_col = st.columns([5, 1])
         with hdr_col:
-            st.caption(f"✅ Готово за {dur // 1000} сек")
+            st.caption(f"Готово за {dur // 1000} сек")
         with close_col:
             if st.button("✕", key=f"close_{session_id}", help="Закрыть"):
                 del st.session_state["active_session_id"]
                 st.rerun()
 
         if not s:
-            st.caption("Резюме недоступно")
+            st.caption("Отчёт недоступен")
             return
 
-        if s.get("overall_recommendation"):
-            st.markdown(s["overall_recommendation"])
+        # ── Старый формат: показываем предупреждение ─────────────────────────
+        _is_old_format = "verdict" in s and not s.get("themes") and not s.get("tensions")
+        if _is_old_format:
+            st.warning(
+                "Эта сессия запущена со старой схемой резюме. "
+                "Перезапусти uvicorn (`pkill -f 'uvicorn main:app' && PYTHONPATH=. uvicorn src.main:app --port 8007`) "
+                "и запусти новую сессию — получишь полный отчёт."
+            )
+            # Показываем что есть в старом формате
+            if s.get("overall_recommendation"):
+                st.write(s["overall_recommendation"])
+            for step in s.get("next_steps", []):
+                st.markdown(f"— {step}")
+            return
 
-        segs = s.get("per_segment", [])
-        if segs:
-            col_a, col_b = st.columns(2)
-            for i, seg in enumerate(segs):
-                with (col_a if i % 2 == 0 else col_b):
-                    st.markdown(f"**{seg['segment_id']}** &nbsp; {seg['preferred_variant']}")
+        # ── Debug: совсем пустой ответ ───────────────────────────────────────
+        _has_content = any([
+            s.get("research_question"), s.get("tensions"), s.get("themes"),
+            s.get("winner"), s.get("per_segment"), s.get("what_this_shows"),
+            s.get("next_steps"), s.get("why_it_worked"),
+        ])
+        if not _has_content:
+            st.warning("Модель вернула пустой отчёт. Проверь консоль uvicorn.")
+            with st.expander("Сырые данные (debug)"):
+                st.json(s)
+            return
 
-        # ── Детали по сегментам ──────────────────────────────────────────────
-        if segs:
-            with st.expander("По сегментам подробнее"):
-                for seg in segs:
-                    st.markdown(f"**{seg['segment_id']} — {seg['segment_label']}** · {seg['preferred_variant']}")
-                    for ins in seg.get("key_insights", []):
-                        st.markdown(f"— {ins}")
-                    for obj in seg.get("main_objections", []):
-                        st.markdown(f"⚠ {obj}")
-                    st.divider()
+        summary_type = s.get("summary_type", "discovery")
 
-        # ── Следующие шаги / конфликты ───────────────────────────────────────
-        has_extras = s.get("suggested_next_steps") or s.get("conflicts_between_segments")
-        if has_extras:
-            with st.expander("Следующие шаги"):
-                for c in s.get("conflicts_between_segments", []):
-                    st.warning(c)
-                for step in s.get("suggested_next_steps", []):
-                    st.markdown(f"- {step}")
+        if summary_type == "ab":
+            # ════════════════════════════════════════════════
+            # A/B карточка
+            # ════════════════════════════════════════════════
+            winner = s.get("winner", "")
+            confidence = s.get("confidence", "")
+            vote_counts = s.get("vote_counts", {})
+            votes = s.get("votes", [])
+            unstable = s.get("unstable_personas", [])
+
+            CONF_LABEL = {"high": "высокая", "medium": "средняя", "low": "низкая"}
+            conf_str = CONF_LABEL.get(confidence, confidence)
+
+            # B1: предупреждение о потерянных голосах
+            expected = s.get("total_participants_expected", 0)
+            actual_votes = len(votes)
+            if expected and actual_votes < expected:
+                st.warning(
+                    f"⚠ Голосов {actual_votes} из {expected} участников — "
+                    f"{expected - actual_votes} не смогли проголосовать. "
+                    "Уверенность снижена."
+                )
+
+            # B2: ничья
+            if not winner and vote_counts:
+                st.markdown("### Ничья — нет явного победителя")
+                st.caption("Данные не дают основания выбрать один вариант")
+            elif winner:
+                st.markdown(f"### Победитель: вариант {winner}")
+                if conf_str:
+                    st.caption(f"Уверенность: {conf_str}")
+
+            if vote_counts:
+                parts = [f"**{k}** — {v}" for k, v in sorted(vote_counts.items())]
+                st.markdown("Голоса: " + " · ".join(parts))
+
+            if votes:
+                with st.expander("Детали голосования"):
+                    for v in votes:
+                        st.markdown(f"**{v['persona_label']}** → {v['winner']} · {v['reason']}")
+                    if unstable:
+                        st.warning(f"Предпочтения менялись между раундами: {', '.join(unstable)}")
+
+            if s.get("recommendation"):
+                st.info(s["recommendation"])
+
+            if s.get("why_it_worked"):
+                with st.expander("Почему сработало"):
+                    for item in s["why_it_worked"]:
+                        st.markdown(f"— {item}")
+
+            if s.get("what_didnt_work"):
+                with st.expander("Что не сработало / вопросы"):
+                    for item in s["what_didnt_work"]:
+                        st.markdown(f"— {item}")
+
+            segs = s.get("per_segment", [])
+            if segs:
+                with st.expander("Реакция по сегментам"):
+                    for seg in segs:
+                        header = f"**{seg['segment_id']} — {seg['segment_label']}**"
+                        if seg.get("leaning"):
+                            header += f" · {seg['leaning']}"
+                        st.markdown(header)
+                        for sig in seg.get("signals", []):
+                            st.markdown(f"— {sig}")
+                        for con in seg.get("concerns", []):
+                            st.markdown(f"⚠ {con}")
+                        st.divider()
+
+            # C3: не рендерить пустой блок рисков
+            risks = (s.get("risks") or []) + (s.get("what_this_cannot_show") or [])
+            if risks:
+                with st.expander("Риски и оговорки"):
+                    for r in risks:
+                        st.markdown(f"— {r}")
+
+        else:
+            # ════════════════════════════════════════════════
+            # Discovery карточка
+            # ════════════════════════════════════════════════
+            if s.get("research_question"):
+                st.markdown(f"**{s['research_question']}**")
+
+            tensions = s.get("tensions", [])
+            if tensions:
+                st.markdown("**Противоречия и напряжения**")
+                for t in tensions:
+                    st.markdown(f"— {t}")
+
+            if s.get("themes"):
+                with st.expander("Ключевые темы"):
+                    for th in s["themes"]:
+                        st.markdown(f"— {th}")
+
+            segs = s.get("per_segment", [])
+            if segs:
+                with st.expander("По сегментам"):
+                    for seg in segs:
+                        st.markdown(f"**{seg['segment_id']} — {seg['segment_label']}**")
+                        for sig in seg.get("signals", []):
+                            st.markdown(f"— {sig}")
+                        for con in seg.get("concerns", []):
+                            st.markdown(f"⚠ {con}")
+                        st.divider()
+
+            shows = s.get("what_this_shows", [])
+            cannot = s.get("what_this_cannot_show", [])
+            if shows or cannot:
+                with st.expander("Что показывает и не показывает"):
+                    for item in shows:
+                        st.markdown(f"✓ {item}")
+                    for item in cannot:
+                        st.markdown(f"✗ {item}")
+
+            if s.get("next_steps"):
+                with st.expander("Следующие шаги"):
+                    for step in s["next_steps"]:
+                        st.markdown(f"— {step}")
 
         # ── Транскрипт ───────────────────────────────────────────────────────
         with st.expander("Транскрипт"):
@@ -314,7 +460,7 @@ def main():
     # ── Продукт ──────────────────────────────────────────────────────────────
     products = bootstrap()
     if not products:
-        st.error(f"Не удалось подключиться к API ({API}). Убедись что сервис focus-groups запущен и доступен.")
+        st.error("Не удалось подключиться к API. Убедись что `PYTHONPATH=. uvicorn src.main:app --port 8007` запущен.")
         st.stop()
 
     product_map = {p["name"]: p["id"] for p in products}
@@ -385,11 +531,25 @@ def main():
                 height=150,
                 placeholder=(
                     "Что меняется и почему это должно сработать.\n"
-                    "Напр.: убрать шаг регистрации перед оплатой — снизит отвал на 30%.\n"
-                    "Или: поднять цену на 20% и добавить premium-поддержку."
+                    "Напр.: убрать шаг регистрации — упростит онбординг.\n"
+                    "Или: добавить сравнение тарифов — снизит тревогу при выборе."
                 ),
             )
             if idea.strip():
+                # Мягкая подсветка метрических гипотез
+                _METRIC_RE = re.compile(
+                    r"\d+\s*%|конверси\w*|retention|отток|ctr|dau|mau|arr|ltv"
+                    r"|вырастет|снизится|увеличится|упадёт|рост\s+\d|на\s+\d+\s*%",
+                    re.IGNORECASE,
+                )
+                if _METRIC_RE.search(idea):
+                    st.info(
+                        "**Похоже на метрическую гипотезу.** "
+                        "Фокус-группа не может проверить рост конверсии или другие метрики — "
+                        "это задача A/B-теста. Она хорошо работает для восприятия, мотивации и барьеров. "
+                        "Попробуй переформулировать: «Предполагаем, что пользователи воспринимают X "
+                        "как более понятное / надёжное решение, потому что…»"
+                    )
                 first_line = idea.strip().splitlines()[0][:150]
                 hyp_title = first_line
                 variants["A"] = {"label": "Идея", "content": idea.strip()}
