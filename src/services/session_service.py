@@ -52,7 +52,7 @@ def _make_client(mode: ResponseFormatMode = "json_schema") -> VLLMClient:
 
 _FALLBACK_CHAIN: list[str] = ["json_schema", "json_object", "none"]
 _SWITCH_CODES = {"SCHEMA_MISMATCH", "STRUCTURED_OUTPUT_UNSUPPORTED", "INVALID_JSON"}
-_DEFAULT_FORMAT_MODE = "json_object"  # MiniMax M2.7 and other reasoning models
+_DEFAULT_FORMAT_MODE = "json_schema"  # proxy-ai.sogaz.ru supports guided decoding
 
 
 async def _complete_with_fallback(prompt: str, schema, system: str | None = None):
