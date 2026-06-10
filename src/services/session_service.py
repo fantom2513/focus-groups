@@ -83,14 +83,48 @@ async def _complete_with_fallback(prompt: str, schema, system: str | None = None
     raise last_exc or LLMError("SCHEMA_MISMATCH", "All response_format modes exhausted")
 
 
-def _build_utterances(llm_round: LLMRound, persona_map: dict[str, str]) -> list[PersonaUtterance]:
+def _first_word(name: str) -> str:
+    """Return first word of a name, lowercased, stripping parentheses."""
+    import re
+    # Strip parenthetical suffixes like "(CMO)" and take first space-separated token
+    clean = re.sub(r"\(.*?\)", "", name).strip()
+    return clean.split()[0].lower() if clean else ""
+
+
+def _build_utterances(
+    llm_round: LLMRound,
+    persona_map: dict[str, str],
+    persona_code_map: dict[str, str] | None = None,
+) -> list[PersonaUtterance]:
+    """Map LLM turns to PersonaUtterances.
+
+    Matching priority:
+    1. Exact code match: turn.persona_label == "P1" → persona_code_map["P1"]
+    2. Normalized name fallback: first word of label matches first word of persona name
+    3. No match → persona_id="" + warning log
+    """
+    if persona_code_map is None:
+        persona_code_map = {}
+
     result = []
     for turn in llm_round.persona_turns:
         persona_id = ""
-        for pid, pname in persona_map.items():
-            if pname.lower() in turn.persona_label.lower() or turn.persona_label.lower() in pname.lower():
-                persona_id = pid
-                break
+
+        # 1. Primary: exact code match (P1, P2, …)
+        label = turn.persona_label.strip()
+        if label in persona_code_map:
+            persona_id = persona_code_map[label]
+        else:
+            # 2. Fallback: normalized first-word name match
+            label_first = _first_word(label)
+            for pid, pname in persona_map.items():
+                if label_first and label_first == _first_word(pname):
+                    persona_id = pid
+                    break
+
+        if not persona_id:
+            logger.warning("Persona label %r not matched, skipping turn attribution", label)
+
         try:
             reaction = EmotionalReaction(turn.emotional_reaction)
         except ValueError:
@@ -225,6 +259,8 @@ async def run_session(session_id: str) -> None:
             raise ValueError("Не найдено ни одной персоны")
 
         persona_map = {p.id: p.name for p in personas}
+        # Stable P1, P2, … codes — order follows session.persona_ids to be deterministic
+        persona_code_map = {f"P{i + 1}": pid for i, pid in enumerate(session.persona_ids)}
         is_ab = len(hypothesis.variants) > 1
 
         session.status = SessionStatus.running
@@ -249,7 +285,7 @@ async def run_session(session_id: str) -> None:
                 llm_final: LLMFinalRoundAB = await _complete_with_fallback(
                     user_prompt, LLMFinalRoundAB, system=system_prompt,
                 )
-                utterances = _build_utterances(llm_final, persona_map)
+                utterances = _build_utterances(llm_final, persona_map, persona_code_map)
                 final_votes = llm_final.votes
                 session.transcript.append(TranscriptRound(
                     round_number=round_num,
@@ -261,7 +297,7 @@ async def run_session(session_id: str) -> None:
                 llm_round: LLMRound = await _complete_with_fallback(
                     user_prompt, LLMRound, system=system_prompt,
                 )
-                utterances = _build_utterances(llm_round, persona_map)
+                utterances = _build_utterances(llm_round, persona_map, persona_code_map)
                 session.transcript.append(TranscriptRound(
                     round_number=round_num,
                     moderator_opening=llm_round.moderator_opening,
