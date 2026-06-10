@@ -15,7 +15,7 @@ from src import storage
 from src.schemas import (
     Product, Persona, Hypothesis, HypothesisVariant, Session, SessionStatus,
     Psychotype, DigitalExperience, AiAttitude, HypothesisType,
-    LLMRound, LLMPersonaTurn, LLMSummary, LLMSegmentSummary, EmotionalReaction,
+    LLMRound, LLMPersonaTurn, LLMSummary, LLMSegmentSignals, EmotionalReaction,
 )
 from src.infrastructure.llm.client import LLMError
 from src.services import session_service
@@ -63,13 +63,16 @@ def _llm_round() -> LLMRound:
 
 def _llm_summary() -> LLMSummary:
     return LLMSummary(
-        per_segment=[LLMSegmentSummary(
-            segment_id="S1", segment_label="Сегмент 1", preferred_variant="A",
-            key_insights=["insight"], main_objections=[],
+        research_question="Что думают пользователи?",
+        per_segment=[LLMSegmentSignals(
+            segment_id="S1", segment_label="Сегмент 1",
+            signals=["insight"], concerns=[], leaning="positive",
         )],
-        overall_recommendation="Рекомендация",
-        conflicts_between_segments=[],
-        suggested_next_steps=[],
+        themes=["тема"],
+        tensions=[],
+        what_this_shows=["Рекомендация"],
+        what_this_cannot_show=[],
+        next_steps=[],
     )
 
 
@@ -86,8 +89,10 @@ async def test_run_session_completes_and_closes_client():
     result = storage.get_session(session.id)
     assert result.status == SessionStatus.completed
     assert result.summary is not None
-    assert result.summary.overall_recommendation == "Рекомендация"
-    aclose_mock.assert_awaited_once()
+    assert result.summary.what_this_shows == ["Рекомендация"]
+    # New design: _complete_with_fallback creates and closes one client per call.
+    # 1 round + 1 summary = 2 clients created and closed.
+    assert aclose_mock.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -122,7 +127,8 @@ async def test_run_session_closes_client_even_on_unexpected_error():
     result = storage.get_session(session.id)
     assert result.status == SessionStatus.failed
     assert result.error == "boom"
-    aclose_mock.assert_awaited_once()
+    # Error raised before any LLM call (build_system_prompt) — no client created, aclose not called.
+    assert aclose_mock.await_count == 0
 
 
 @pytest.mark.asyncio
