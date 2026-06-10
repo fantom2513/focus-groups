@@ -1,7 +1,6 @@
 """Роуты сессий фокус-групп: запуск, статус, экспорт."""
 from __future__ import annotations
 
-import asyncio
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
@@ -28,7 +27,7 @@ async def create_session(body: SessionCreate):
         rounds_config=body.rounds,
     )
     storage.create_session(session)
-    asyncio.create_task(session_service.run_session(session.id))
+    await session_service.enqueue_session(session.id)
     return session
 
 

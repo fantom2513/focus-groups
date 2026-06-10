@@ -237,6 +237,12 @@ def _build_ab_summary(
     )
 
 
+async def enqueue_session(session_id: str) -> None:
+    """Enqueue a session for processing. Currently delegates to create_task; swap body for ARQ/Celery later."""
+    import asyncio
+    asyncio.create_task(run_session(session_id))
+
+
 async def run_session(session_id: str) -> None:
     session: Optional[Session] = storage.get_session(session_id)
     if session is None:

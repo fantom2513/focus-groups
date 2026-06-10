@@ -23,8 +23,15 @@ def _env() -> Environment:
 
 
 def build_system_prompt(product: Product, personas: list[Persona]) -> str:
-    tmpl = _env().get_template("system.j2")
-    return tmpl.render(product=product, personas=personas)
+    template_name = "system.j2"
+    tmpl = _env().get_template(template_name)
+    try:
+        result = tmpl.render(product=product, personas=personas)
+        if not result.strip():
+            raise ValueError(f"Template '{template_name}' rendered empty prompt")
+        return result
+    except Exception as exc:
+        raise RuntimeError(f"Failed to render prompt template '{template_name}': {exc}") from exc
 
 
 def build_round_prompt(
@@ -55,11 +62,17 @@ def build_round_prompt(
                 "text": utt.text,
             })
 
-    return tmpl.render(
-        hypothesis=hypothesis,
-        round_1_transcript=round_1_transcript,
-        all_transcript=all_transcript,
-    )
+    try:
+        result = tmpl.render(
+            hypothesis=hypothesis,
+            round_1_transcript=round_1_transcript,
+            all_transcript=all_transcript,
+        )
+        if not result.strip():
+            raise ValueError(f"Template '{template_name}' rendered empty prompt")
+        return result
+    except Exception as exc:
+        raise RuntimeError(f"Failed to render prompt template '{template_name}': {exc}") from exc
 
 
 def build_summary_prompt(
@@ -67,15 +80,22 @@ def build_summary_prompt(
     personas: list[Persona],
     transcript: list[TranscriptRound],
 ) -> str:
-    tmpl = _env().get_template("summary.j2")
+    template_name = "summary.j2"
+    tmpl = _env().get_template(template_name)
 
     # Группируем персон по segment_id
     segments: dict[str, list[Persona]] = {}
     for p in personas:
         segments.setdefault(p.segment_id, []).append(p)
 
-    return tmpl.render(
-        hypothesis=hypothesis,
-        segments=segments,
-        transcript=transcript,
-    )
+    try:
+        result = tmpl.render(
+            hypothesis=hypothesis,
+            segments=segments,
+            transcript=transcript,
+        )
+        if not result.strip():
+            raise ValueError(f"Template '{template_name}' rendered empty prompt")
+        return result
+    except Exception as exc:
+        raise RuntimeError(f"Failed to render prompt template '{template_name}': {exc}") from exc

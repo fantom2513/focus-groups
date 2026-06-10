@@ -5,7 +5,7 @@ In-memory хранилище. При рестарте сервера данны�
 from __future__ import annotations
 
 from typing import Optional
-from .schemas import Product, Persona, Hypothesis, Session
+from .schemas import Product, Persona, Hypothesis, Session, SessionStatus
 
 # Четыре словаря-хранилища
 products:    dict[str, Product]    = {}
@@ -89,3 +89,14 @@ def update_session(session: Session) -> Session:
 
 def delete_session(session_id: str) -> bool:
     return sessions.pop(session_id, None) is not None
+
+
+def fail_stale_running(error_message: str = "прервано рестартом сервиса") -> int:
+    """Mark all running sessions as failed. Returns count of affected sessions."""
+    count = 0
+    for session in sessions.values():
+        if session.status == SessionStatus.running:
+            session.status = SessionStatus.failed
+            session.error = error_message
+            count += 1
+    return count

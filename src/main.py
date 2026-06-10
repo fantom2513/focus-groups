@@ -26,6 +26,16 @@ log = logging.getLogger(__name__)
 
 app = FastAPI(title="Focus Groups API", version="0.1.0")
 
+
+@app.on_event("startup")
+async def _reset_stale_sessions():
+    from . import storage
+    count = storage.fail_stale_running()
+    if count:
+        logging.getLogger(__name__).warning(
+            "Reset %d stale running sessions to failed", count
+        )
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
