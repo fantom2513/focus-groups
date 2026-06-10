@@ -244,6 +244,7 @@ async def run_session(session_id: str) -> None:
             session.status = SessionStatus.running
             session.model_used = settings.llm_model
             session = await storage.update_session(bg, session)
+            await bg.commit()
         # bg сессия закрыта — готовы к LLM-вызовам
 
         system_prompt = prompt_builder.build_system_prompt(product, personas)
@@ -289,6 +290,7 @@ async def run_session(session_id: str) -> None:
                 if session_fresh:
                     session_fresh.transcript = session.transcript
                     session = await storage.update_session(bg, session_fresh)
+                    await bg.commit()
 
             if not is_final and settings.llm_cooldown_seconds > 0:
                 await asyncio.sleep(settings.llm_cooldown_seconds)
@@ -341,6 +343,7 @@ async def run_session(session_id: str) -> None:
                 session_fresh.duration_ms = int((time.monotonic() - t_start) * 1000)
                 session_fresh.model_used = session.model_used
                 await storage.update_session(bg, session_fresh)
+                await bg.commit()
 
     except LLMError as e:
         logger.error("Сессия %s: ошибка LLM (%s): %s", session_id, e.code, e)
@@ -351,6 +354,7 @@ async def run_session(session_id: str) -> None:
                 session_err.error = _user_error_message(e)
                 session_err.duration_ms = int((time.monotonic() - t_start) * 1000)
                 await storage.update_session(bg, session_err)
+                await bg.commit()
 
     except Exception as e:
         logger.error("Сессия %s: непредвиденная ошибка: %s", session_id, e, exc_info=True)
@@ -361,6 +365,7 @@ async def run_session(session_id: str) -> None:
                 session_err.error = str(e)
                 session_err.duration_ms = int((time.monotonic() - t_start) * 1000)
                 await storage.update_session(bg, session_err)
+                await bg.commit()
 
     finally:
         await client.aclose()
