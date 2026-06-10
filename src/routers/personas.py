@@ -1,7 +1,7 @@
 """Роуты персон."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Optional
 from uuid import uuid4
 
@@ -29,7 +29,7 @@ async def create_persona(body: PersonaCreate, db: AsyncSession = Depends(get_db)
         raise HTTPException(404, "Продукт не найден")
     persona = Persona(
         id=str(uuid4()),
-        created_at=datetime.now(timezone.utc),
+        created_at=datetime.utcnow(),
         **body.model_dump(),
     )
     return await storage.create_persona(db, persona)

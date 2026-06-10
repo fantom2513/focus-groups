@@ -1,7 +1,7 @@
 """Роуты продуктов."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -23,7 +23,7 @@ async def list_products(db: AsyncSession = Depends(get_db)):
 async def create_product(body: ProductCreate, db: AsyncSession = Depends(get_db)):
     product = Product(
         id=str(uuid4()),
-        created_at=datetime.now(timezone.utc),
+        created_at=datetime.utcnow(),
         **body.model_dump(),
     )
     return await storage.create_product(db, product)

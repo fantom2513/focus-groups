@@ -1,7 +1,7 @@
 """Роуты гипотез."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Optional
 from uuid import uuid4
 
@@ -29,7 +29,7 @@ async def create_hypothesis(body: HypothesisCreate, db: AsyncSession = Depends(g
         raise HTTPException(404, "Продукт не найден")
     hypothesis = Hypothesis(
         id=str(uuid4()),
-        created_at=datetime.now(timezone.utc),
+        created_at=datetime.utcnow(),
         **body.model_dump(),
     )
     return await storage.create_hypothesis(db, hypothesis)

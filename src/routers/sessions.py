@@ -1,7 +1,7 @@
 """Роуты сессий фокус-групп: запуск, статус, экспорт."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Optional
 from uuid import uuid4
 
@@ -27,7 +27,7 @@ async def create_session(body: SessionCreate, db: AsyncSession = Depends(get_db)
 
     session = Session(
         id=str(uuid4()),
-        created_at=datetime.now(timezone.utc),
+        created_at=datetime.utcnow(),
         hypothesis_id=body.hypothesis_id,
         persona_ids=body.persona_ids,
         rounds_config=body.rounds,
