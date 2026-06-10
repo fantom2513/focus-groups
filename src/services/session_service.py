@@ -52,6 +52,7 @@ def _make_client(mode: ResponseFormatMode = "json_schema") -> VLLMClient:
 
 _FALLBACK_CHAIN: list[str] = ["json_schema", "json_object", "none"]
 _SWITCH_CODES = {"SCHEMA_MISMATCH", "STRUCTURED_OUTPUT_UNSUPPORTED", "INVALID_JSON"}
+_DEFAULT_FORMAT_MODE = "json_object"  # MiniMax M2.7 and other reasoning models
 
 
 async def _complete_with_fallback(prompt: str, schema, system: str | None = None):
@@ -61,7 +62,7 @@ async def _complete_with_fallback(prompt: str, schema, system: str | None = None
     при этом поддерживают json_object. Цепочка покрывает этот случай.
     LLM_RESPONSE_FORMAT_MODE позволяет начать с json_object сразу (для таких моделей).
     """
-    start_mode = "none" if not settings.llm_structured_output else settings.llm_response_format_mode
+    start_mode = "none" if not settings.llm_structured_output else _DEFAULT_FORMAT_MODE
     start = _FALLBACK_CHAIN.index(start_mode)
     logger.info("LLM call starting with response_format_mode=%s", start_mode)
     last_exc = None

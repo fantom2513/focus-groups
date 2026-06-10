@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     llm_timeout_seconds: int = Field(default=180, validation_alias="UMUX_LLM_TIMEOUT")
     llm_temperature: float = Field(default=0.1, validation_alias="VLLM_TEMPERATURE")
     llm_structured_output: bool = Field(default=True, validation_alias="VLLM_STRUCTURED_OUTPUT")
-    llm_response_format_mode: str = Field(default="json_object", validation_alias="LLM_RESPONSE_FORMAT_MODE")
+
     llm_ssl_verify: bool = Field(default=True, validation_alias="VLLM_SSL_VERIFY")
 
 
