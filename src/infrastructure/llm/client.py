@@ -145,7 +145,23 @@ class VLLMClient:
             raise LLMError("NETWORK_ERROR", f"LLM network error: {exc}") from exc
 
         data = resp.json()
-        raw: str = data["choices"][0]["message"]["content"]
+        message = data["choices"][0]["message"]
+        content = message.get("content", "") or ""
+        reasoning_content = message.get("reasoning_content", "") or ""
+
+        # MiniMax M2.7 (and similar reasoning models on vLLM) sometimes return
+        # an empty `content` but put the actual JSON inside `reasoning_content`.
+        # Prefer `content` when it contains a JSON object; fall back to `reasoning_content`.
+        if "{" in content:
+            raw = content
+        elif "{" in reasoning_content:
+            logger.debug(
+                "LLM content empty/no JSON, falling back to reasoning_content model=%s", self.model
+            )
+            raw = reasoning_content
+        else:
+            raw = content  # let _extract_json raise the appropriate error
+
         raw = _strip_think_tags(raw)
         parsed = _extract_json(raw)
 
@@ -154,7 +170,9 @@ class VLLMClient:
         except ValidationError as exc:
             # A1: логируем сырой ответ — без этого диагностика вслепую
             logger.error(
-                "SCHEMA_MISMATCH model=%s mode=%s schema=%s\nparsed=%r\nerror=%s",
-                self.model, self.response_format_mode, schema.__name__, parsed, exc,
+                "SCHEMA_MISMATCH model=%s mode=%s schema=%s\nparsed=%r\n"
+                "content=%r\nreasoning_content=%r\nerror=%s",
+                self.model, self.response_format_mode, schema.__name__, parsed,
+                content, reasoning_content, exc,
             )
             raise LLMError("SCHEMA_MISMATCH", f"LLM output doesn't match schema: {exc}") from exc
