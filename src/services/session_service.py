@@ -4,6 +4,7 @@ run_session() запускается как asyncio.create_task() — не бл�
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Optional
@@ -249,34 +250,39 @@ async def enqueue_session(session_id: str) -> None:
 
 
 async def run_session(session_id: str) -> None:
-    session: Optional[Session] = storage.get_session(session_id)
-    if session is None:
-        return
+    from ..database import BackgroundSessionLocal
 
     t_start = time.monotonic()
+    session: Optional[Session] = None
 
     try:
-        hypothesis = storage.get_hypothesis(session.hypothesis_id)
-        if hypothesis is None:
-            raise ValueError(f"Гипотеза {session.hypothesis_id} не найдена")
+        # ── ФАЗА READ — открыть bg-сессию, прочитать все данные, закрыть до LLM ──
+        async with BackgroundSessionLocal() as bg:
+            session = await storage.get_session(bg, session_id)
+            if session is None:
+                return
+            hypothesis = await storage.get_hypothesis(bg, session.hypothesis_id)
+            if hypothesis is None:
+                raise ValueError(f"Гипотеза {session.hypothesis_id} не найдена")
 
-        product = storage.get_product(hypothesis.product_id)
-        if product is None:
-            raise ValueError(f"Продукт {hypothesis.product_id} не найден")
+            product = await storage.get_product(bg, hypothesis.product_id)
+            if product is None:
+                raise ValueError(f"Продукт {hypothesis.product_id} не найден")
 
-        personas = [storage.get_persona(pid) for pid in session.persona_ids]
-        personas = [p for p in personas if p is not None]
-        if not personas:
-            raise ValueError("Не найдено ни одной персоны")
+            personas = [await storage.get_persona(bg, pid) for pid in session.persona_ids]
+            personas = [p for p in personas if p is not None]
+            if not personas:
+                raise ValueError("Не найдено ни одной персоны")
 
-        persona_map = {p.id: p.name for p in personas}
-        # Stable P1, P2, … codes — order follows session.persona_ids to be deterministic
-        persona_code_map = {f"P{i + 1}": pid for i, pid in enumerate(session.persona_ids)}
-        is_ab = len(hypothesis.variants) > 1
+            persona_map = {p.id: p.name for p in personas}
+            # Stable P1, P2, … codes — order follows session.persona_ids to be deterministic
+            persona_code_map = {f"P{i + 1}": pid for i, pid in enumerate(session.persona_ids)}
+            is_ab = len(hypothesis.variants) > 1
 
-        session.status = SessionStatus.running
-        session.model_used = settings.llm_model
-        storage.update_session(session)
+            session.status = SessionStatus.running
+            session.model_used = settings.llm_model
+            session = await storage.update_session(bg, session)
+        # bg сессия закрыта — готовы к LLM-вызовам
 
         system_prompt = prompt_builder.build_system_prompt(product, personas)
 
@@ -316,9 +322,20 @@ async def run_session(session_id: str) -> None:
                     moderator_closing=llm_round.moderator_closing,
                 ))
 
-            storage.update_session(session)
+            # ФАЗА WRITE — сохранить транскрипт после каждого раунда
+            async with BackgroundSessionLocal() as bg:
+                session_fresh = await storage.get_session(bg, session_id)
+                if session_fresh:
+                    session_fresh.transcript = session.transcript
+                    session = await storage.update_session(bg, session_fresh)
+
+            if not is_final and settings.llm_cooldown_seconds > 0:
+                await asyncio.sleep(settings.llm_cooldown_seconds)
 
         # ── Summary ───────────────────────────────────────────────────
+        if settings.llm_cooldown_seconds > 0:
+            await asyncio.sleep(settings.llm_cooldown_seconds)
+
         summary_system = (
             "Ты — UX-исследователь, пишущий аналитический отчёт. "
             "Не приписывай результатам статистическую значимость. "
@@ -353,24 +370,33 @@ async def run_session(session_id: str) -> None:
                 len(session.summary.tensions),
             )
 
-        session.status = SessionStatus.completed
-        session.duration_ms = int((time.monotonic() - t_start) * 1000)
-        storage.update_session(session)
+        # ФАЗА WRITE — финальный статус completed
+        async with BackgroundSessionLocal() as bg:
+            session_fresh = await storage.get_session(bg, session_id)
+            if session_fresh:
+                session_fresh.status = SessionStatus.completed
+                session_fresh.summary = session.summary
+                session_fresh.transcript = session.transcript
+                session_fresh.duration_ms = int((time.monotonic() - t_start) * 1000)
+                session_fresh.model_used = session.model_used
+                await storage.update_session(bg, session_fresh)
 
     except LLMError as e:
         logger.error("Сессия %s: ошибка LLM (%s): %s", session_id, e.code, e)
-        session = storage.get_session(session_id)
-        if session:
-            session.status = SessionStatus.failed
-            session.error = _user_error_message(e)
-            session.duration_ms = int((time.monotonic() - t_start) * 1000)
-            storage.update_session(session)
+        async with BackgroundSessionLocal() as bg:
+            session_err = await storage.get_session(bg, session_id)
+            if session_err:
+                session_err.status = SessionStatus.failed
+                session_err.error = _user_error_message(e)
+                session_err.duration_ms = int((time.monotonic() - t_start) * 1000)
+                await storage.update_session(bg, session_err)
 
     except Exception as e:
         logger.error("Сессия %s: непредвиденная ошибка: %s", session_id, e, exc_info=True)
-        session = storage.get_session(session_id)
-        if session:
-            session.status = SessionStatus.failed
-            session.error = str(e)
-            session.duration_ms = int((time.monotonic() - t_start) * 1000)
-            storage.update_session(session)
+        async with BackgroundSessionLocal() as bg:
+            session_err = await storage.get_session(bg, session_id)
+            if session_err:
+                session_err.status = SessionStatus.failed
+                session_err.error = str(e)
+                session_err.duration_ms = int((time.monotonic() - t_start) * 1000)
+                await storage.update_session(bg, session_err)

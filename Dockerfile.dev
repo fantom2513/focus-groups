@@ -1,0 +1,20 @@
+FROM nexus.sogaz.ru/python:3.11-bookworm
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends libpq-dev gcc && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+
+ENV PIP_INDEX_URL=https://nexus.sogaz.ru/repository/pypi-group/simple
+
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir -r requirements.txt
+
+COPY src/ ./src/
+
+ENV PYTHONPATH=/app
+
+EXPOSE 8007
+
+CMD ["sh", "-c", "alembic -c src/alembic.ini upgrade head && exec uvicorn src.main:app --host 0.0.0.0 --port 8007"]

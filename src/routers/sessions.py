@@ -1,11 +1,15 @@
 """Роуты сессий фокус-групп: запуск, статус, экспорт."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Optional
+from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse, PlainTextResponse
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..database import get_db
 from .. import storage
 from ..schemas import Session, SessionCreate
 from ..services import session_service
@@ -14,39 +18,48 @@ router = APIRouter()
 
 
 @router.post("/sessions", response_model=Session, status_code=201)
-async def create_session(body: SessionCreate):
-    if not storage.get_hypothesis(body.hypothesis_id):
+async def create_session(body: SessionCreate, db: AsyncSession = Depends(get_db)):
+    if not await storage.get_hypothesis(db, body.hypothesis_id):
         raise HTTPException(404, "Гипотеза не найдена")
     for pid in body.persona_ids:
-        if not storage.get_persona(pid):
+        if not await storage.get_persona(db, pid):
             raise HTTPException(404, f"Персона {pid} не найдена")
 
     session = Session(
+        id=str(uuid4()),
+        created_at=datetime.now(timezone.utc),
         hypothesis_id=body.hypothesis_id,
         persona_ids=body.persona_ids,
         rounds_config=body.rounds,
     )
-    storage.create_session(session)
+    await storage.create_session(db, session)
     await session_service.enqueue_session(session.id)
     return session
 
 
 @router.get("/sessions", response_model=list[Session])
-def list_sessions(hypothesis_id: Optional[str] = Query(default=None)):
-    return storage.list_sessions(hypothesis_id=hypothesis_id)
+async def list_sessions(
+    hypothesis_id: Optional[str] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    return await storage.list_sessions(db, hypothesis_id=hypothesis_id)
 
 
 @router.get("/sessions/{session_id}", response_model=Session)
-def get_session(session_id: str):
-    s = storage.get_session(session_id)
+async def get_session(session_id: str, db: AsyncSession = Depends(get_db)):
+    s = await storage.get_session(db, session_id)
     if not s:
         raise HTTPException(404, "Сессия не найдена")
     return s
 
 
 @router.get("/sessions/{session_id}/export")
-def export_session(session_id: str, format: str = Query(default="json")):
-    s = storage.get_session(session_id)
+async def export_session(
+    session_id: str,
+    format: str = Query(default="json"),
+    db: AsyncSession = Depends(get_db),
+):
+    s = await storage.get_session(db, session_id)
     if not s:
         raise HTTPException(404, "Сессия не найдена")
     if s.status != "completed":
@@ -59,7 +72,7 @@ def export_session(session_id: str, format: str = Query(default="json")):
         )
 
     # Markdown
-    hyp = storage.get_hypothesis(s.hypothesis_id)
+    hyp = await storage.get_hypothesis(db, s.hypothesis_id)
     lines = ["# Результаты фокус-группы\n"]
     if hyp:
         lines.append(f"**Гипотеза:** {hyp.title}")
@@ -147,6 +160,6 @@ def export_session(session_id: str, format: str = Query(default="json")):
 
 
 @router.delete("/sessions/{session_id}", status_code=204)
-def delete_session(session_id: str):
-    if not storage.delete_session(session_id):
+async def delete_session(session_id: str, db: AsyncSession = Depends(get_db)):
+    if not await storage.delete_session(db, session_id):
         raise HTTPException(404, "Сессия не найдена")

@@ -1,21 +1,21 @@
-"""Focus Groups API — синтетические фокус-группы через LLM-персон.
-
-Все роуты под /api/focus-groups. Аутентификации нет (тестовый режим).
-"""
+"""Focus Groups API — синтетические фокус-группы через LLM-персон."""
 from __future__ import annotations
 
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from .config import settings  # noqa: F401  (импорт инициализирует Settings на старте)
+from .config import settings  # noqa: F401
+from .database import AsyncSessionLocal, dispose_engines
 from .routers import (
     products_router,
     personas_router,
     hypotheses_router,
     sessions_router,
 )
+from . import storage
 
 logging.basicConfig(
     level=logging.INFO,
@@ -24,17 +24,20 @@ logging.basicConfig(
 )
 log = logging.getLogger(__name__)
 
-app = FastAPI(title="Focus Groups API", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # startup
+    async with AsyncSessionLocal() as db:
+        count = await storage.fail_stale_running(db)
+        if count:
+            log.warning("Reset %d stale running sessions to failed", count)
+    yield
+    # shutdown
+    await dispose_engines()
 
 
-@app.on_event("startup")
-async def _reset_stale_sessions():
-    from . import storage
-    count = storage.fail_stale_running()
-    if count:
-        logging.getLogger(__name__).warning(
-            "Reset %d stale running sessions to failed", count
-        )
+app = FastAPI(title="Focus Groups API", version="0.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

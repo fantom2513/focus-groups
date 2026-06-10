@@ -1,102 +1,85 @@
-"""
-In-memory хранилище. При рестарте сервера данные сбрасываются — это
-сознательный выбор для тестового режима сервиса (без PostgreSQL/Alembic).
+"""Storage facade: async delegates to repositories.
+
+Все функции принимают db: AsyncSession первым аргументом.
+Роутеры получают db через Depends(get_db), session_service — через BackgroundSessionLocal.
 """
 from __future__ import annotations
 
 from typing import Optional
-from .schemas import Product, Persona, Hypothesis, Session, SessionStatus
 
-# Четыре словаря-хранилища
-products:    dict[str, Product]    = {}
-personas:    dict[str, Persona]    = {}
-hypotheses:  dict[str, Hypothesis] = {}
-sessions:    dict[str, Session]    = {}
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .schemas import Product, Persona, Hypothesis, Session, SessionStatus
+from .repositories import product_repo, persona_repo, hypothesis_repo, session_repo
 
 
 # ─── Products ───────────────────────────────────────────────────────────────
 
-def create_product(product: Product) -> Product:
-    products[product.id] = product
-    return product
+async def create_product(db: AsyncSession, product: Product) -> Product:
+    return await product_repo.create_product(db, product)
 
-def get_product(product_id: str) -> Optional[Product]:
-    return products.get(product_id)
+async def get_product(db: AsyncSession, product_id: str) -> Optional[Product]:
+    return await product_repo.get_product(db, product_id)
 
-def list_products() -> list[Product]:
-    return list(products.values())
+async def list_products(db: AsyncSession) -> list[Product]:
+    return await product_repo.list_products(db)
 
-def delete_product(product_id: str) -> bool:
-    return products.pop(product_id, None) is not None
+async def update_product(db: AsyncSession, product: Product) -> Product:
+    return await product_repo.update_product(db, product)
+
+async def delete_product(db: AsyncSession, product_id: str) -> bool:
+    return await product_repo.delete_product(db, product_id)
 
 
 # ─── Personas ───────────────────────────────────────────────────────────────
 
-def create_persona(persona: Persona) -> Persona:
-    personas[persona.id] = persona
-    return persona
+async def create_persona(db: AsyncSession, persona: Persona, *, is_template: bool = False, template_key: Optional[str] = None) -> Persona:
+    return await persona_repo.create_persona(db, persona, is_template=is_template, template_key=template_key)
 
-def get_persona(persona_id: str) -> Optional[Persona]:
-    return personas.get(persona_id)
+async def get_persona(db: AsyncSession, persona_id: str) -> Optional[Persona]:
+    return await persona_repo.get_persona(db, persona_id)
 
-def list_personas(product_id: Optional[str] = None) -> list[Persona]:
-    all_p = list(personas.values())
-    if product_id:
-        all_p = [p for p in all_p if p.product_id == product_id]
-    return all_p
+async def list_personas(db: AsyncSession, product_id: Optional[str] = None) -> list[Persona]:
+    return await persona_repo.list_personas(db, product_id=product_id)
 
-def delete_persona(persona_id: str) -> bool:
-    return personas.pop(persona_id, None) is not None
+async def delete_persona(db: AsyncSession, persona_id: str) -> bool:
+    return await persona_repo.delete_persona(db, persona_id)
+
+async def list_templates(db: AsyncSession) -> list[Persona]:
+    return await persona_repo.list_personas(db, is_template=True)
 
 
 # ─── Hypotheses ─────────────────────────────────────────────────────────────
 
-def create_hypothesis(hypothesis: Hypothesis) -> Hypothesis:
-    hypotheses[hypothesis.id] = hypothesis
-    return hypothesis
+async def create_hypothesis(db: AsyncSession, hypothesis: Hypothesis) -> Hypothesis:
+    return await hypothesis_repo.create_hypothesis(db, hypothesis)
 
-def get_hypothesis(hypothesis_id: str) -> Optional[Hypothesis]:
-    return hypotheses.get(hypothesis_id)
+async def get_hypothesis(db: AsyncSession, hypothesis_id: str) -> Optional[Hypothesis]:
+    return await hypothesis_repo.get_hypothesis(db, hypothesis_id)
 
-def list_hypotheses(product_id: Optional[str] = None) -> list[Hypothesis]:
-    all_h = list(hypotheses.values())
-    if product_id:
-        all_h = [h for h in all_h if h.product_id == product_id]
-    return all_h
+async def list_hypotheses(db: AsyncSession, product_id: Optional[str] = None) -> list[Hypothesis]:
+    return await hypothesis_repo.list_hypotheses(db, product_id=product_id)
 
-def delete_hypothesis(hypothesis_id: str) -> bool:
-    return hypotheses.pop(hypothesis_id, None) is not None
+async def delete_hypothesis(db: AsyncSession, hypothesis_id: str) -> bool:
+    return await hypothesis_repo.delete_hypothesis(db, hypothesis_id)
 
 
 # ─── Sessions ───────────────────────────────────────────────────────────────
 
-def create_session(session: Session) -> Session:
-    sessions[session.id] = session
-    return session
+async def create_session(db: AsyncSession, session: Session) -> Session:
+    return await session_repo.create_session(db, session)
 
-def get_session(session_id: str) -> Optional[Session]:
-    return sessions.get(session_id)
+async def get_session(db: AsyncSession, session_id: str) -> Optional[Session]:
+    return await session_repo.get_session(db, session_id)
 
-def list_sessions(hypothesis_id: Optional[str] = None) -> list[Session]:
-    all_s = list(sessions.values())
-    if hypothesis_id:
-        all_s = [s for s in all_s if s.hypothesis_id == hypothesis_id]
-    return all_s
+async def list_sessions(db: AsyncSession, hypothesis_id: Optional[str] = None) -> list[Session]:
+    return await session_repo.list_sessions(db, hypothesis_id=hypothesis_id)
 
-def update_session(session: Session) -> Session:
-    sessions[session.id] = session
-    return session
+async def update_session(db: AsyncSession, session: Session) -> Session:
+    return await session_repo.update_session(db, session)
 
-def delete_session(session_id: str) -> bool:
-    return sessions.pop(session_id, None) is not None
+async def delete_session(db: AsyncSession, session_id: str) -> bool:
+    return await session_repo.delete_session(db, session_id)
 
-
-def fail_stale_running(error_message: str = "прервано рестартом сервиса") -> int:
-    """Mark all running sessions as failed. Returns count of affected sessions."""
-    count = 0
-    for session in sessions.values():
-        if session.status == SessionStatus.running:
-            session.status = SessionStatus.failed
-            session.error = error_message
-            count += 1
-    return count
+async def fail_stale_running(db: AsyncSession, error_message: str = "прервано рестартом сервиса") -> int:
+    return await session_repo.fail_stale_running(db, error_message)
