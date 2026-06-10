@@ -256,7 +256,9 @@ class LLMPersonaTurn(BaseModel):
     @field_validator("emotional_reaction", mode="before")
     @classmethod
     def normalize_reaction(cls, v: object) -> str:
-        s = str(v).strip().lower()
+        # Use .value for Enum members — Python 3.11 str(StrEnum.x) returns "ClassName.x"
+        raw = v.value if hasattr(v, "value") else v
+        s = str(raw).strip().lower()
         return _REACTION_MAP.get(s, s)
 
 
