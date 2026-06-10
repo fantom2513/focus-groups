@@ -194,3 +194,64 @@ async def test_retry_retries_on_timeout():
 
     assert calls == 3
     assert exc_info.value.code == "TIMEOUT"
+
+
+# ---------------------------------------------------------------------------
+# reasoning_content fallback (MiniMax M2.7 — content empty, JSON in reasoning_content)
+# ---------------------------------------------------------------------------
+
+def _make_response_with_reasoning(content: str, reasoning_content: str) -> httpx.Response:
+    body = {"choices": [{"message": {"content": content, "reasoning_content": reasoning_content}}]}
+    resp = httpx.Response(200, json=body)
+    resp.request = httpx.Request("POST", "http://fake/v1/chat/completions")
+    return resp
+
+
+@pytest.mark.asyncio
+async def test_complete_json_uses_reasoning_content_when_content_empty():
+    """When content is empty but reasoning_content holds valid JSON, result must be returned correctly."""
+    client = VLLMClient(url="http://fake/v1/chat/completions", model="test-model")
+
+    with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post:
+        mock_post.return_value = _make_response_with_reasoning(
+            content="",
+            reasoning_content='{"value": "from_reasoning"}',
+        )
+        result = await client.complete_json("prompt", _SimpleSchema)
+
+    assert result.value == "from_reasoning"
+
+
+@pytest.mark.asyncio
+async def test_complete_json_prefers_content_when_both_have_json():
+    """When both content and reasoning_content contain JSON, content wins."""
+    client = VLLMClient(url="http://fake/v1/chat/completions", model="test-model")
+
+    with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post:
+        mock_post.return_value = _make_response_with_reasoning(
+            content='{"value": "from_content"}',
+            reasoning_content='{"value": "from_reasoning"}',
+        )
+        result = await client.complete_json("prompt", _SimpleSchema)
+
+    assert result.value == "from_content"
+
+
+@pytest.mark.asyncio
+async def test_complete_json_schema_mismatch_logs_both_fields(caplog):
+    """On SCHEMA_MISMATCH both content and reasoning_content are logged for diagnostics."""
+    import logging
+    client = VLLMClient(url="http://fake/v1/chat/completions", model="test-model")
+
+    with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post:
+        mock_post.return_value = _make_response_with_reasoning(
+            content='{"wrong_field": 123}',
+            reasoning_content="some reasoning text",
+        )
+        with caplog.at_level(logging.ERROR, logger="src.infrastructure.llm.client"):
+            with pytest.raises(LLMError) as exc_info:
+                await client.complete_json("prompt", _SimpleSchema)
+
+    assert exc_info.value.code == "SCHEMA_MISMATCH"
+    log_text = caplog.text
+    assert "reasoning_content" in log_text
