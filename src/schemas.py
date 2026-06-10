@@ -191,7 +191,7 @@ class SessionSummary(BaseModel):
     # ── Discovery ──
     research_question: str = ""
     themes: list[str] = Field(default_factory=list)
-    tensions: list[str] = Field(default_factory=list)
+    tensions: list[TensionItem] = Field(default_factory=list)
     what_this_shows: list[str] = Field(default_factory=list)
     next_steps: list[str] = Field(default_factory=list)
 
@@ -277,6 +277,13 @@ class LLMFinalRoundAB(BaseModel):
     votes: list[PersonaVote]   # голос от каждой персоны, агрегируется в коде
 
 
+class TensionItem(BaseModel):
+    """Противоречие/напряжение с двумя сторонами: кто за (+) и кто против (−)."""
+    title: str
+    pro: str
+    con: str
+
+
 class LLMSegmentSignals(BaseModel):
     segment_id: str
     segment_label: str
@@ -290,7 +297,7 @@ class LLMDiscoverySummary(BaseModel):
     research_question: str
     per_segment: list[LLMSegmentSignals]
     themes: list[str]
-    tensions: list[str]
+    tensions: list[TensionItem]
     what_this_shows: list[str]
     what_this_cannot_show: list[str]
     next_steps: list[str]

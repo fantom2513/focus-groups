@@ -32,44 +32,36 @@ _LLM_ERROR_MESSAGES: dict[str, str] = {
     "STRUCTURED_OUTPUT_UNSUPPORTED": "Некорректный ответ модели, попробуйте позже",
 }
 
+_FALLBACK_CHAIN: list[str] = ["json_schema", "json_object", "none"]
+_SWITCH_CODES = {"SCHEMA_MISMATCH", "STRUCTURED_OUTPUT_UNSUPPORTED", "INVALID_JSON"}
+
 
 def _user_error_message(exc: LLMError) -> str:
     return _LLM_ERROR_MESSAGES.get(exc.code, "Ошибка генерации, попробуйте позже")
 
 
-def _make_client(mode: ResponseFormatMode = "json_schema") -> VLLMClient:
-    # Если VLLM_STRUCTURED_OUTPUT=false — сразу уходим в none
+def _make_client(mode: ResponseFormatMode = "json_schema", temperature: float | None = None) -> VLLMClient:
     effective_mode: ResponseFormatMode = mode if settings.llm_structured_output else "none"
     return VLLMClient(
         url=settings.llm_url,
         model=settings.llm_model,
         api_key=settings.llm_api_key,
         timeout=settings.llm_timeout_seconds,
-        temperature=settings.llm_temperature,
+        temperature=temperature if temperature is not None else settings.llm_temperature,
         response_format_mode=effective_mode,
         ssl_verify=settings.llm_ssl_verify,
     )
 
 
-_FALLBACK_CHAIN: list[str] = ["json_schema", "json_object", "none"]
-_SWITCH_CODES = {"SCHEMA_MISMATCH", "STRUCTURED_OUTPUT_UNSUPPORTED", "INVALID_JSON"}
-_DEFAULT_FORMAT_MODE = "json_schema"  # proxy-ai.sogaz.ru supports guided decoding
-
-
-async def _complete_with_fallback(prompt: str, schema, system: str | None = None):
-    """json_schema → json_object → prompt-only.
-
-    minimax2.7 и подобные могут не поддерживать json_schema (но возвращают 200, не 422),
-    при этом поддерживают json_object. Цепочка покрывает этот случай.
-    LLM_RESPONSE_FORMAT_MODE позволяет начать с json_object сразу (для таких моделей).
-    """
-    start_mode = "none" if not settings.llm_structured_output else _DEFAULT_FORMAT_MODE
-    start = _FALLBACK_CHAIN.index(start_mode)
+async def _complete_with_fallback(client: VLLMClient, prompt: str, schema, system: str | None = None):
+    """json_schema → json_object → none, начиная с режима клиента."""
+    start_mode = client.response_format_mode
+    start = _FALLBACK_CHAIN.index(start_mode) if start_mode in _FALLBACK_CHAIN else 0
     logger.info("LLM call starting with response_format_mode=%s", start_mode)
     last_exc = None
     for i in range(start, len(_FALLBACK_CHAIN)):
         mode = _FALLBACK_CHAIN[i]
-        c = _make_client(mode)
+        c = client if mode == start_mode else _make_client(mode, temperature=client.temperature)
         try:
             result = await execute_with_retry(
                 lambda _c=c: _c.complete_json(prompt, schema, system=system),
@@ -80,57 +72,25 @@ async def _complete_with_fallback(prompt: str, schema, system: str | None = None
             return result
         except LLMError as exc:
             last_exc = exc
+            if c is not client:
+                await c.aclose()
             if exc.code in _SWITCH_CODES and i < len(_FALLBACK_CHAIN) - 1:
                 logger.warning("LLM fallback %s → %s (%s)", mode, _FALLBACK_CHAIN[i + 1], exc.code)
                 continue
             raise
-        finally:
-            await c.aclose()
     raise last_exc or LLMError("SCHEMA_MISMATCH", "All response_format modes exhausted")
 
 
-def _first_word(name: str) -> str:
-    """Return first word of a name, lowercased, stripping parentheses."""
-    import re
-    # Strip parenthetical suffixes like "(CMO)" and take first space-separated token
-    clean = re.sub(r"\(.*?\)", "", name).strip()
-    return clean.split()[0].lower() if clean else ""
-
-
-def _build_utterances(
-    llm_round: LLMRound,
-    persona_map: dict[str, str],
-    persona_code_map: dict[str, str] | None = None,
-) -> list[PersonaUtterance]:
-    """Map LLM turns to PersonaUtterances.
-
-    Matching priority:
-    1. Exact code match: turn.persona_label == "P1" → persona_code_map["P1"]
-    2. Normalized name fallback: first word of label matches first word of persona name
-    3. No match → persona_id="" + warning log
-    """
-    if persona_code_map is None:
-        persona_code_map = {}
-
+def _build_utterances(llm_round: LLMRound, persona_map: dict[str, str]) -> list[PersonaUtterance]:
     result = []
     for turn in llm_round.persona_turns:
         persona_id = ""
-
-        # 1. Primary: exact code match (P1, P2, …)
-        label = turn.persona_label.strip()
-        if label in persona_code_map:
-            persona_id = persona_code_map[label]
-        else:
-            # 2. Fallback: normalized first-word name match
-            label_first = _first_word(label)
-            for pid, pname in persona_map.items():
-                if label_first and label_first == _first_word(pname):
-                    persona_id = pid
-                    break
-
+        for pid, pname in persona_map.items():
+            if pname.lower() in turn.persona_label.lower() or turn.persona_label.lower() in pname.lower():
+                persona_id = pid
+                break
         if not persona_id:
-            logger.warning("Persona label %r not matched, skipping turn attribution", label)
-
+            logger.warning("Persona label %r not matched", turn.persona_label)
         try:
             reaction = EmotionalReaction(turn.emotional_reaction)
         except ValueError:
@@ -245,7 +205,6 @@ def _build_ab_summary(
 
 async def enqueue_session(session_id: str) -> None:
     """Enqueue a session for processing. Currently delegates to create_task; swap body for ARQ/Celery later."""
-    import asyncio
     asyncio.create_task(run_session(session_id))
 
 
@@ -253,10 +212,11 @@ async def run_session(session_id: str) -> None:
     from ..database import BackgroundSessionLocal
 
     t_start = time.monotonic()
-    session: Optional[Session] = None
+    client = _make_client("json_schema")
+    summary_client = _make_client("json_schema", temperature=settings.llm_summary_temperature)
 
     try:
-        # ── ФАЗА READ — открыть bg-сессию, прочитать все данные, закрыть до LLM ──
+        # ── ФАЗА READ ────────────────────────────────────────────────
         async with BackgroundSessionLocal() as bg:
             session = await storage.get_session(bg, session_id)
             if session is None:
@@ -264,21 +224,15 @@ async def run_session(session_id: str) -> None:
             hypothesis = await storage.get_hypothesis(bg, session.hypothesis_id)
             if hypothesis is None:
                 raise ValueError(f"Гипотеза {session.hypothesis_id} не найдена")
-
             product = await storage.get_product(bg, hypothesis.product_id)
             if product is None:
                 raise ValueError(f"Продукт {hypothesis.product_id} не найден")
-
             personas = [await storage.get_persona(bg, pid) for pid in session.persona_ids]
             personas = [p for p in personas if p is not None]
             if not personas:
                 raise ValueError("Не найдено ни одной персоны")
-
             persona_map = {p.id: p.name for p in personas}
-            # Stable P1, P2, … codes — order follows session.persona_ids to be deterministic
-            persona_code_map = {f"P{i + 1}": pid for i, pid in enumerate(session.persona_ids)}
             is_ab = len(hypothesis.variants) > 1
-
             session.status = SessionStatus.running
             session.model_used = settings.llm_model
             session = await storage.update_session(bg, session)
@@ -286,7 +240,7 @@ async def run_session(session_id: str) -> None:
 
         system_prompt = prompt_builder.build_system_prompt(product, personas)
 
-        # ── Раунды ────────────────────────────────────────────────────
+        # ── Раунды ───────────────────────────────────────────────────
         final_votes: list[PersonaVote] = []
 
         for round_num in range(1, session.rounds_config + 1):
@@ -297,12 +251,11 @@ async def run_session(session_id: str) -> None:
             )
             is_final = (round_num == session.rounds_config)
 
-            # Финальный раунд A/B использует расширенную схему с голосованием
             if is_ab and is_final:
                 llm_final: LLMFinalRoundAB = await _complete_with_fallback(
-                    user_prompt, LLMFinalRoundAB, system=system_prompt,
+                    summary_client, user_prompt, LLMFinalRoundAB, system=system_prompt,
                 )
-                utterances = _build_utterances(llm_final, persona_map, persona_code_map)
+                utterances = _build_utterances(llm_final, persona_map)
                 final_votes = llm_final.votes
                 session.transcript.append(TranscriptRound(
                     round_number=round_num,
@@ -312,9 +265,9 @@ async def run_session(session_id: str) -> None:
                 ))
             else:
                 llm_round: LLMRound = await _complete_with_fallback(
-                    user_prompt, LLMRound, system=system_prompt,
+                    client, user_prompt, LLMRound, system=system_prompt,
                 )
-                utterances = _build_utterances(llm_round, persona_map, persona_code_map)
+                utterances = _build_utterances(llm_round, persona_map)
                 session.transcript.append(TranscriptRound(
                     round_number=round_num,
                     moderator_opening=llm_round.moderator_opening,
@@ -332,7 +285,7 @@ async def run_session(session_id: str) -> None:
             if not is_final and settings.llm_cooldown_seconds > 0:
                 await asyncio.sleep(settings.llm_cooldown_seconds)
 
-        # ── Summary ───────────────────────────────────────────────────
+        # ── Summary ──────────────────────────────────────────────────
         if settings.llm_cooldown_seconds > 0:
             await asyncio.sleep(settings.llm_cooldown_seconds)
 
@@ -349,7 +302,7 @@ async def run_session(session_id: str) -> None:
 
         if is_ab:
             llm_ab: LLMABSummary = await _complete_with_fallback(
-                summary_user, LLMABSummary, system=summary_system,
+                summary_client, summary_user, LLMABSummary, system=summary_system,
             )
             session.summary = _build_ab_summary(final_votes, llm_ab, len(personas))
             logger.info(
@@ -359,7 +312,7 @@ async def run_session(session_id: str) -> None:
             )
         else:
             llm_disc: LLMDiscoverySummary = await _complete_with_fallback(
-                summary_user, LLMDiscoverySummary, system=summary_system,
+                summary_client, summary_user, LLMDiscoverySummary, system=summary_system,
             )
             session.summary = _build_discovery_summary(llm_disc)
             logger.info(
@@ -400,3 +353,7 @@ async def run_session(session_id: str) -> None:
                 session_err.error = str(e)
                 session_err.duration_ms = int((time.monotonic() - t_start) * 1000)
                 await storage.update_session(bg, session_err)
+
+    finally:
+        await client.aclose()
+        await summary_client.aclose()

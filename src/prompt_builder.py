@@ -80,7 +80,7 @@ def build_summary_prompt(
     personas: list[Persona],
     transcript: list[TranscriptRound],
 ) -> str:
-    template_name = "summary.j2"
+    template_name = "summary_new.j2"
     tmpl = _env().get_template(template_name)
 
     # Группируем персон по segment_id

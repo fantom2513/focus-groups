@@ -260,7 +260,18 @@ def render_compact_result(session: dict):
             if tensions:
                 st.markdown("**Противоречия и напряжения**")
                 for t in tensions:
-                    st.markdown(f"— {t}")
+                    if isinstance(t, dict) and ("pro" in t or "con" in t):
+                        if t.get("title"):
+                            st.markdown(f"*{t['title']}*")
+                        col_p, col_m = st.columns(2)
+                        with col_p:
+                            with st.container(border=True):
+                                st.markdown(f"**＋** {t.get('pro', '')}")
+                        with col_m:
+                            with st.container(border=True):
+                                st.markdown(f"**−** {t.get('con', '')}")
+                    else:
+                        st.markdown(f"— {t}")
 
             if s.get("themes"):
                 with st.expander("Ключевые темы"):
@@ -576,15 +587,10 @@ def main():
                     st.rerun()
             hyp_type = "utm_copy"
 
-        # ── Раунды + кнопка запуска — под полем гипотезы ─────────────────────
+        # ── Кнопка запуска — под полем гипотезы ──────────────────────────────
         st.markdown("")
-        rc, bc = st.columns([1, 3])
-        with rc:
-            rounds = st.number_input("Сессии", min_value=1, max_value=5, value=3, step=1)
-        with bc:
-            st.markdown("<div style='padding-top:26px'>", unsafe_allow_html=True)
-            run_clicked = st.button("▶ Запустить фокус-группу", type="primary", use_container_width=True)
-            st.markdown("</div>", unsafe_allow_html=True)
+        rounds = 3
+        run_clicked = st.button("▶ Запустить фокус-группу", type="primary", use_container_width=True)
 
         # ── Прогресс / результат — под кнопкой ───────────────────────────────
         if "active_session_id" in st.session_state:
