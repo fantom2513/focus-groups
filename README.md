@@ -64,6 +64,17 @@ LLM-стек платформы, новых имён не вводим. Знач
 | `VLLM_TEMPERATURE` | `0.1` | Температура генерации |
 | `UMUX_LLM_TIMEOUT` | `180` | Таймаут LLM-запроса (сек) |
 
+## Рекомендованные режимы structured output
+
+| Модель | Рекомендованный режим | Примечание |
+|---|---|---|
+| llama-3, mistral, qwen (без reasoning) | `json_schema` | Guided decoding на vLLM, строгое следование схеме |
+| MiniMax M2.7 | `json_object` | Reasoning-модель, возвращает JSON в reasoning_content |
+| DeepSeek-R1, QwQ | `json_object` | То же — reasoning pipeline |
+| Любая модель | `none` | Резервный вариант: структура описывается в тексте промпта |
+
+Установка: `LLM_RESPONSE_FORMAT_MODE=json_object` в `.env` или docker-compose environment.
+
 ## Архитектура слоёв
 
 ```
