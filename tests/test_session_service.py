@@ -156,3 +156,88 @@ async def test_run_session_falls_back_to_prompt_only_on_structured_output_unsupp
     result = storage.get_session(session.id)
     assert result.status == SessionStatus.completed
     fallback_aclose.assert_awaited()
+
+
+# ─── Persona matching tests (Task 1.5) ───────────────────────────────────────
+
+def _make_llm_round_with_label(label: str) -> LLMRound:
+    return LLMRound(
+        moderator_opening="Открытие",
+        persona_turns=[LLMPersonaTurn(
+            persona_label=label,
+            emotional_reaction=EmotionalReaction.positive,
+            text="Реплика",
+        )],
+        moderator_closing="Закрытие",
+    )
+
+
+def test_build_utterances_matches_by_code():
+    """P1 code in persona_label must match the persona assigned code P1."""
+    persona_map = {"pid-1": "Анна Петрова", "pid-2": "Иван Сидоров"}
+    persona_code_map = {"P1": "pid-1", "P2": "pid-2"}
+
+    llm_round = _make_llm_round_with_label("P1")
+    utterances = session_service._build_utterances(llm_round, persona_map, persona_code_map)
+
+    assert len(utterances) == 1
+    assert utterances[0].persona_id == "pid-1"
+
+
+def test_build_utterances_matches_by_normalized_name():
+    """Label 'Анна (CMO)' should match persona named 'Анна Петрова' via first-word match."""
+    persona_map = {"pid-1": "Анна Петрова", "pid-2": "Иван Сидоров"}
+    persona_code_map = {"P1": "pid-1", "P2": "pid-2"}
+
+    llm_round = _make_llm_round_with_label("Анна (CMO)")
+    utterances = session_service._build_utterances(llm_round, persona_map, persona_code_map)
+
+    assert len(utterances) == 1
+    assert utterances[0].persona_id == "pid-1"
+
+
+def test_build_utterances_unmatched_logs_warning(caplog):
+    """Unknown persona_label should log a warning and not raise."""
+    import logging
+
+    persona_map = {"pid-1": "Анна Петрова"}
+    persona_code_map = {"P1": "pid-1"}
+
+    llm_round = _make_llm_round_with_label("Неизвестный участник")
+
+    with caplog.at_level(logging.WARNING, logger="src.services.session_service"):
+        utterances = session_service._build_utterances(llm_round, persona_map, persona_code_map)
+
+    assert len(utterances) == 1
+    assert utterances[0].persona_id == ""
+    assert any("not matched" in rec.message or "Persona label" in rec.message for rec in caplog.records)
+
+
+def test_aggregate_votes_tie_is_low_confidence():
+    """A 50/50 tie must produce no winner and confidence='low'."""
+    from src.schemas import PersonaVote
+
+    votes = [
+        PersonaVote(persona_label="P1", winner="A", reason="нравится"),
+        PersonaVote(persona_label="P2", winner="B", reason="предпочитаю"),
+    ]
+    winner, confidence, vote_counts, _ = session_service._aggregate_votes(votes, total_participants=2)
+
+    assert winner == ""
+    assert confidence == "low"
+
+
+def test_aggregate_votes_high_confidence_threshold():
+    """≥75% votes for one option must produce confidence='high'."""
+    from src.schemas import PersonaVote
+
+    votes = [
+        PersonaVote(persona_label="P1", winner="A", reason="нравится"),
+        PersonaVote(persona_label="P2", winner="A", reason="хорошо"),
+        PersonaVote(persona_label="P3", winner="A", reason="отлично"),
+        PersonaVote(persona_label="P4", winner="B", reason="скорее B"),
+    ]
+    winner, confidence, vote_counts, _ = session_service._aggregate_votes(votes, total_participants=4)
+
+    assert winner == "A"
+    assert confidence == "high"
