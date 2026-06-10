@@ -81,14 +81,21 @@ async def _complete_with_fallback(client: VLLMClient, prompt: str, schema, syste
     raise last_exc or LLMError("SCHEMA_MISMATCH", "All response_format modes exhausted")
 
 
-def _build_utterances(llm_round: LLMRound, persona_map: dict[str, str]) -> list[PersonaUtterance]:
+def _build_utterances(
+    llm_round: LLMRound,
+    persona_map: dict[str, str],
+    label_map: dict[str, str],
+) -> list[PersonaUtterance]:
     result = []
     for turn in llm_round.persona_turns:
-        persona_id = ""
-        for pid, pname in persona_map.items():
-            if pname.lower() in turn.persona_label.lower() or turn.persona_label.lower() in pname.lower():
-                persona_id = pid
-                break
+        # Primary: match P1/P2/… as instructed in system.j2
+        persona_id = label_map.get(turn.persona_label.strip(), "")
+        # Fallback: substring match by name
+        if not persona_id:
+            for pid, pname in persona_map.items():
+                if pname.lower() in turn.persona_label.lower() or turn.persona_label.lower() in pname.lower():
+                    persona_id = pid
+                    break
         if not persona_id:
             logger.warning("Persona label %r not matched", turn.persona_label)
         try:
@@ -232,6 +239,7 @@ async def run_session(session_id: str) -> None:
             if not personas:
                 raise ValueError("Не найдено ни одной персоны")
             persona_map = {p.id: p.name for p in personas}
+            label_map = {f"P{i+1}": p.id for i, p in enumerate(personas)}
             is_ab = len(hypothesis.variants) > 1
             session.status = SessionStatus.running
             session.model_used = settings.llm_model
@@ -255,7 +263,7 @@ async def run_session(session_id: str) -> None:
                 llm_final: LLMFinalRoundAB = await _complete_with_fallback(
                     summary_client, user_prompt, LLMFinalRoundAB, system=system_prompt,
                 )
-                utterances = _build_utterances(llm_final, persona_map)
+                utterances = _build_utterances(llm_final, persona_map, label_map)
                 final_votes = llm_final.votes
                 session.transcript.append(TranscriptRound(
                     round_number=round_num,
@@ -267,7 +275,7 @@ async def run_session(session_id: str) -> None:
                 llm_round: LLMRound = await _complete_with_fallback(
                     client, user_prompt, LLMRound, system=system_prompt,
                 )
-                utterances = _build_utterances(llm_round, persona_map)
+                utterances = _build_utterances(llm_round, persona_map, label_map)
                 session.transcript.append(TranscriptRound(
                     round_number=round_num,
                     moderator_opening=llm_round.moderator_opening,
