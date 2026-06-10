@@ -63,15 +63,19 @@ async def _complete_with_fallback(prompt: str, schema, system: str | None = None
     """
     start_mode = "none" if not settings.llm_structured_output else settings.llm_response_format_mode
     start = _FALLBACK_CHAIN.index(start_mode)
+    logger.info("LLM call starting with response_format_mode=%s", start_mode)
     last_exc = None
     for i in range(start, len(_FALLBACK_CHAIN)):
         mode = _FALLBACK_CHAIN[i]
         c = _make_client(mode)
         try:
-            return await execute_with_retry(
+            result = await execute_with_retry(
                 lambda _c=c: _c.complete_json(prompt, schema, system=system),
                 max_attempts=3 if mode == "json_schema" else 2,
             )
+            if mode != start_mode:
+                logger.info("LLM call succeeded with fallback mode=%s", mode)
+            return result
         except LLMError as exc:
             last_exc = exc
             if exc.code in _SWITCH_CODES and i < len(_FALLBACK_CHAIN) - 1:
