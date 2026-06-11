@@ -22,11 +22,15 @@ def _env() -> Environment:
     )
 
 
-def build_system_prompt(product: Product, personas: list[Persona]) -> str:
+def build_system_prompt(
+    product: Product,
+    personas: list[Persona],
+    similar_summaries: list[str] | None = None,
+) -> str:
     template_name = "system.j2"
     tmpl = _env().get_template(template_name)
     try:
-        result = tmpl.render(product=product, personas=personas)
+        result = tmpl.render(product=product, personas=personas, similar_summaries=similar_summaries)
         if not result.strip():
             raise ValueError(f"Template '{template_name}' rendered empty prompt")
         return result

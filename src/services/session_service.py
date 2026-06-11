@@ -18,6 +18,8 @@ from ..schemas import (
 )
 from ..infrastructure.llm.client import VLLMClient, LLMError, ResponseFormatMode
 from ..infrastructure.llm.retry import execute_with_retry
+from ..infrastructure.embeddings.client import EmbeddingClient, EmbeddingError
+from ..infrastructure.reranker.client import RerankerClient, RerankerError
 from .. import storage
 from .. import prompt_builder
 
@@ -211,6 +213,78 @@ def _build_ab_summary(
     )
 
 
+def _summary_to_text(summary: SessionSummary) -> str:
+    """Converts SessionSummary to a plain-text string for the reranker."""
+    parts = []
+    if summary.research_question:
+        parts.append(summary.research_question)
+    if summary.winner:
+        parts.append(f"Победитель: {summary.winner} (уверенность: {summary.confidence})")
+    for theme in summary.themes:
+        parts.append(theme)
+    for t in summary.tensions:
+        if hasattr(t, "title"):
+            parts.append(t.title)
+    parts.extend(summary.why_it_worked)
+    parts.extend(summary.what_didnt_work)
+    if summary.recommendation:
+        parts.append(summary.recommendation)
+    return "\n".join(parts)
+
+
+async def _build_rag_context(
+    hypothesis_id: str,
+    hypothesis_text: str,
+    embed_client: EmbeddingClient,
+    reranker_client: RerankerClient,
+) -> list[str]:
+    """Embeds hypothesis, saves it, finds similar, reranks, returns top-N summaries."""
+    from ..database import BackgroundSessionLocal
+
+    try:
+        embedding = await embed_client.embed(hypothesis_text)
+    except EmbeddingError as e:
+        logger.warning("RAG: embedding failed, skipping: %s", e)
+        return []
+
+    async with BackgroundSessionLocal() as db:
+        await storage.save_hypothesis_embedding(db, hypothesis_id, embedding)
+        await db.commit()
+
+    async with BackgroundSessionLocal() as db:
+        similar = await storage.find_similar_hypotheses(
+            db, embedding, exclude_id=hypothesis_id, top_k=settings.rag_top_k
+        )
+
+    if not similar:
+        return []
+
+    candidate_texts: list[str] = []
+    async with BackgroundSessionLocal() as db:
+        for hyp in similar:
+            sessions = await storage.list_sessions(db, hypothesis_id=hyp.id)
+            completed = [s for s in sessions if s.status == SessionStatus.completed and s.summary]
+            if completed:
+                latest = max(completed, key=lambda s: s.created_at)
+                text = _summary_to_text(latest.summary)
+                if text.strip():
+                    candidate_texts.append(text)
+
+    if not candidate_texts:
+        return []
+
+    try:
+        ranked = await reranker_client.rerank(query=hypothesis_text, documents=candidate_texts)
+    except RerankerError as e:
+        logger.warning("RAG: reranker failed, using top-K order: %s", e)
+        ranked = [(i, 0.0) for i in range(len(candidate_texts))]
+
+    top_n = ranked[: settings.rag_top_n]
+    result = [candidate_texts[idx] for idx, _score in top_n]
+    logger.info("RAG: %d candidates → %d summaries passed to prompt", len(candidate_texts), len(result))
+    return result
+
+
 def _compute_input_hash(hypothesis_id: str, persona_ids: list, rounds_config: int) -> str:
     import hashlib
     import json
@@ -232,6 +306,20 @@ async def run_session(session_id: str) -> None:
     t_start = time.monotonic()
     client = _make_client("json_schema")
     summary_client = _make_client("json_schema", temperature=settings.llm_summary_temperature)
+
+    embed_client: EmbeddingClient | None = None
+    reranker_client: RerankerClient | None = None
+    if settings.rag_enabled:
+        embed_client = EmbeddingClient(
+            url=settings.embedding_url,
+            model=settings.embedding_model,
+            api_key=settings.embedding_api_key,
+        )
+        reranker_client = RerankerClient(
+            url=settings.reranker_url,
+            model=settings.reranker_model,
+            api_key=settings.reranker_api_key,
+        )
 
     try:
         # ── ФАЗА READ ────────────────────────────────────────────────
@@ -277,7 +365,17 @@ async def run_session(session_id: str) -> None:
             await bg.commit()
         # bg сессия закрыта — готовы к LLM-вызовам
 
-        system_prompt = prompt_builder.build_system_prompt(product, personas)
+        similar_summaries: list[str] | None = None
+        if settings.rag_enabled and embed_client and reranker_client:
+            hypothesis_text = f"{hypothesis.title}. {hypothesis.context or ''}".strip()
+            similar_summaries = await _build_rag_context(
+                hypothesis_id=hypothesis.id,
+                hypothesis_text=hypothesis_text,
+                embed_client=embed_client,
+                reranker_client=reranker_client,
+            )
+
+        system_prompt = prompt_builder.build_system_prompt(product, personas, similar_summaries=similar_summaries)
 
         # ── Раунды ───────────────────────────────────────────────────
         final_votes: list[PersonaVote] = []
@@ -401,3 +499,7 @@ async def run_session(session_id: str) -> None:
     finally:
         await client.aclose()
         await summary_client.aclose()
+        if embed_client:
+            await embed_client.aclose()
+        if reranker_client:
+            await reranker_client.aclose()

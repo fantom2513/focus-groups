@@ -24,6 +24,21 @@ class Settings(BaseSettings):
     llm_summary_temperature: float = Field(default=0.3, validation_alias="FG_LLM_SUMMARY_TEMPERATURE")
     llm_seed: int | None = Field(default=None, validation_alias="FG_LLM_SEED")
 
+    # Embeddings
+    embedding_url: str = Field(default="", validation_alias="FG_EMBEDDING_URL")
+    embedding_model: str = Field(default="BAAI/bge-m3", validation_alias="FG_EMBEDDING_MODEL")
+    embedding_api_key: str | None = Field(default=None, validation_alias="FG_EMBEDDING_API_KEY")
+
+    # Reranker
+    reranker_url: str = Field(default="", validation_alias="FG_RERANKER_URL")
+    reranker_model: str = Field(default="BAAI/bge-reranker-v2-m3", validation_alias="FG_RERANKER_MODEL")
+    reranker_api_key: str | None = Field(default=None, validation_alias="FG_RERANKER_API_KEY")
+
+    # RAG
+    rag_enabled: bool = Field(default=False, validation_alias="FG_RAG_ENABLED")
+    rag_top_k: int = Field(default=5, validation_alias="FG_RAG_TOP_K")
+    rag_top_n: int = Field(default=2, validation_alias="FG_RAG_TOP_N")
+
     # PostgreSQL
     focus_groups_database_url: str | None = Field(default=None, alias="FOCUS_GROUPS_DATABASE_URL")
     focus_groups_db_host: str = Field(default="localhost", alias="FOCUS_GROUPS_DB_HOST")

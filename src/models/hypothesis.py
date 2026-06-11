@@ -5,6 +5,7 @@ from typing import Optional
 from sqlalchemy import ForeignKey, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
+from pgvector.sqlalchemy import Vector
 
 from .base import Base
 
@@ -22,3 +23,4 @@ class FgHypothesis(Base):
     type: Mapped[str] = mapped_column(String(32), nullable=False)
     context: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     variants: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    embedding: Mapped[Optional[list]] = mapped_column(Vector(1024), nullable=True)

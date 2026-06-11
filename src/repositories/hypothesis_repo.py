@@ -2,7 +2,7 @@
 from __future__ import annotations
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import select, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models.hypothesis import FgHypothesis
@@ -70,3 +70,30 @@ async def delete_hypothesis(db: AsyncSession, hypothesis_id: str) -> bool:
     await db.delete(obj)
     await db.flush()
     return True
+
+
+async def save_hypothesis_embedding(
+    db: AsyncSession, hypothesis_id: str, embedding: list[float]
+) -> None:
+    await db.execute(
+        sa_update(FgHypothesis)
+        .where(FgHypothesis.id == hypothesis_id)
+        .values(embedding=embedding)
+    )
+    await db.flush()
+
+
+async def find_similar_hypotheses(
+    db: AsyncSession,
+    embedding: list[float],
+    exclude_id: str,
+    top_k: int,
+) -> list[Hypothesis]:
+    result = await db.execute(
+        select(FgHypothesis)
+        .where(FgHypothesis.embedding.is_not(None))
+        .where(FgHypothesis.id != exclude_id)
+        .order_by(FgHypothesis.embedding.cosine_distance(embedding))
+        .limit(top_k)
+    )
+    return [_to_schema(obj) for obj in result.scalars().all()]

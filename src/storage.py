@@ -63,6 +63,19 @@ async def list_hypotheses(db: AsyncSession, product_id: Optional[str] = None) ->
 async def delete_hypothesis(db: AsyncSession, hypothesis_id: str) -> bool:
     return await hypothesis_repo.delete_hypothesis(db, hypothesis_id)
 
+async def save_hypothesis_embedding(
+    db: AsyncSession, hypothesis_id: str, embedding: list[float]
+) -> None:
+    return await hypothesis_repo.save_hypothesis_embedding(db, hypothesis_id, embedding)
+
+async def find_similar_hypotheses(
+    db: AsyncSession,
+    embedding: list[float],
+    exclude_id: str,
+    top_k: int,
+) -> list[Hypothesis]:
+    return await hypothesis_repo.find_similar_hypotheses(db, embedding, exclude_id, top_k)
+
 
 # ─── Sessions ───────────────────────────────────────────────────────────────
 
