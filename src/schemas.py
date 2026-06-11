@@ -189,7 +189,9 @@ class SessionSummary(BaseModel):
     summary_type: str = "discovery"   # "discovery" | "ab"
 
     # ── Discovery ──
+    hypothesis_verdict: str = ""   # "confirmed" | "refuted" | "mixed" | "insufficient"
     research_question: str = ""
+    persona_assessments: list[PersonaAssessment] = Field(default_factory=list)
     themes: list[str] = Field(default_factory=list)
     tensions: list[TensionItem] = Field(default_factory=list)
     what_this_shows: list[str] = Field(default_factory=list)
@@ -293,9 +295,18 @@ class LLMSegmentSignals(BaseModel):
     leaning: str
 
 
+class PersonaAssessment(BaseModel):
+    """Оценка участника по шкале Ликерта."""
+    persona_label: str
+    likert_score: int       # 1–5: 1 = категорически против, 5 = полностью поддерживает
+    key_quote: str          # дословная цитата из транскрипта
+
+
 class LLMDiscoverySummary(BaseModel):
     """Аналитический отчёт для режима дискавери."""
+    hypothesis_verdict: str     # "confirmed" | "refuted" | "mixed" | "insufficient"
     research_question: str
+    persona_assessments: list[PersonaAssessment] = Field(default_factory=list)
     per_segment: list[LLMSegmentSignals]
     themes: list[str]
     tensions: list[TensionItem]

@@ -13,6 +13,7 @@ from ..config import settings
 from ..schemas import (
     Session, SessionStatus, TranscriptRound,
     PersonaUtterance, PersonaVote, SessionSummary, SegmentSignals,
+    PersonaAssessment,
     LLMRound, LLMFinalRoundAB, LLMDiscoverySummary, LLMABSummary,
     EmotionalReaction,
 )
@@ -162,7 +163,16 @@ def _aggregate_votes(
 def _build_discovery_summary(llm: LLMDiscoverySummary) -> SessionSummary:
     return SessionSummary(
         summary_type="discovery",
+        hypothesis_verdict=llm.hypothesis_verdict,
         research_question=llm.research_question,
+        persona_assessments=[
+            PersonaAssessment(
+                persona_label=a.persona_label,
+                likert_score=max(1, min(5, a.likert_score)),
+                key_quote=a.key_quote,
+            )
+            for a in llm.persona_assessments
+        ],
         per_segment=[
             SegmentSignals(
                 segment_id=s.segment_id,

@@ -253,8 +253,47 @@ def render_compact_result(session: dict):
             # ════════════════════════════════════════════════
             # Discovery карточка
             # ════════════════════════════════════════════════
+
+            # ── Вердикт ──────────────────────────────────────────────────────
+            verdict = s.get("hypothesis_verdict", "")
+            VERDICT_CONFIG = {
+                "confirmed":    ("🟢", "Гипотеза подтверждена", "success"),
+                "refuted":      ("🔴", "Гипотеза опровергнута", "error"),
+                "mixed":        ("🟡", "Результаты неоднозначны", "warning"),
+                "insufficient": ("⚪", "Недостаточно данных", None),
+            }
+            if verdict in VERDICT_CONFIG:
+                icon, label, alert_type = VERDICT_CONFIG[verdict]
+                msg = f"{icon} **{label}**"
+                if alert_type == "success":
+                    st.success(msg)
+                elif alert_type == "error":
+                    st.error(msg)
+                elif alert_type == "warning":
+                    st.warning(msg)
+                else:
+                    st.info(msg)
+
             if s.get("research_question"):
                 st.markdown(f"**{s['research_question']}**")
+
+            # ── Оценки участников (Ликерт) ────────────────────────────────────
+            assessments = s.get("persona_assessments", [])
+            if assessments:
+                with st.expander(f"Мнения участников — {len(assessments)} оценок"):
+                    LIKERT_STARS = {1: "★☆☆☆☆", 2: "★★☆☆☆", 3: "★★★☆☆", 4: "★★★★☆", 5: "★★★★★"}
+                    LIKERT_COLORS = {1: "🔴", 2: "🟠", 3: "🟡", 4: "🟢", 5: "🟢"}
+                    for a in assessments:
+                        score = a.get("likert_score", 3)
+                        stars = LIKERT_STARS.get(score, "★★★☆☆")
+                        color = LIKERT_COLORS.get(score, "🟡")
+                        st.markdown(
+                            f"{color} **{a['persona_label']}** &nbsp; {stars} &nbsp; `{score}/5`",
+                            unsafe_allow_html=True,
+                        )
+                        if a.get("key_quote"):
+                            st.markdown(f"> *{a['key_quote']}*")
+                        st.divider()
 
             tensions = s.get("tensions", [])
             if tensions:
