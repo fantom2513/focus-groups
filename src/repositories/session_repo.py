@@ -2,7 +2,7 @@
 from __future__ import annotations
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import select, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models.session import FgSession
@@ -57,6 +57,7 @@ def _to_schema(obj: FgSession) -> Session:
         error=obj.error,
         model_used=obj.model_used,
         duration_ms=obj.duration_ms,
+        input_hash=obj.input_hash,
         created_at=obj.created_at,
     )
 
@@ -73,6 +74,7 @@ async def create_session(db: AsyncSession, session: Session) -> Session:
         error=session.error,
         model_used=session.model_used,
         duration_ms=session.duration_ms,
+        input_hash=session.input_hash,
         created_at=session.created_at,
     )
     db.add(obj)
@@ -107,6 +109,7 @@ async def update_session(db: AsyncSession, session: Session) -> Session:
     obj.error = session.error
     obj.model_used = session.model_used
     obj.duration_ms = session.duration_ms
+    obj.input_hash = session.input_hash
     await db.flush()
     return _to_schema(obj)
 
@@ -119,6 +122,22 @@ async def delete_session(db: AsyncSession, session_id: str) -> bool:
     await db.delete(obj)
     await db.flush()
     return True
+
+
+async def find_completed_session_by_hash(
+    db: AsyncSession, input_hash: str, exclude_id: str
+) -> Optional[Session]:
+    result = await db.execute(
+        select(FgSession).where(
+            and_(
+                FgSession.input_hash == input_hash,
+                FgSession.status == SessionStatus.completed.value,
+                FgSession.id != exclude_id,
+            )
+        ).limit(1)
+    )
+    obj = result.scalar_one_or_none()
+    return _to_schema(obj) if obj else None
 
 
 async def fail_stale_running(

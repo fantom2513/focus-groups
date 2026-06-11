@@ -83,3 +83,8 @@ async def delete_session(db: AsyncSession, session_id: str) -> bool:
 
 async def fail_stale_running(db: AsyncSession, error_message: str = "прервано рестартом сервиса") -> int:
     return await session_repo.fail_stale_running(db, error_message)
+
+async def find_completed_session_by_hash(
+    db: AsyncSession, input_hash: str, exclude_id: str
+) -> Optional[Session]:
+    return await session_repo.find_completed_session_by_hash(db, input_hash, exclude_id)

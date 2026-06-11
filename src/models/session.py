@@ -26,3 +26,4 @@ class FgSession(Base):
     error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     model_used: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     duration_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    input_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)

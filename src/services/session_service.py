@@ -211,6 +211,16 @@ def _build_ab_summary(
     )
 
 
+def _compute_input_hash(hypothesis_id: str, persona_ids: list, rounds_config: int) -> str:
+    import hashlib
+    import json
+    key = json.dumps(
+        {"h": hypothesis_id, "p": sorted(persona_ids), "r": rounds_config},
+        sort_keys=True,
+    )
+    return hashlib.sha256(key.encode()).hexdigest()[:64]
+
+
 async def enqueue_session(session_id: str) -> None:
     """Enqueue a session for processing. Currently delegates to create_task; swap body for ARQ/Celery later."""
     asyncio.create_task(run_session(session_id))
@@ -229,6 +239,25 @@ async def run_session(session_id: str) -> None:
             session = await storage.get_session(bg, session_id)
             if session is None:
                 return
+
+            # Exact cache: если те же входы уже дали completed-сессию — копируем результат
+            input_hash = _compute_input_hash(
+                session.hypothesis_id, session.persona_ids, session.rounds_config
+            )
+            cached = await storage.find_completed_session_by_hash(bg, input_hash, exclude_id=session_id)
+            if cached:
+                session.transcript = cached.transcript
+                session.summary = cached.summary
+                session.status = SessionStatus.completed
+                session.input_hash = input_hash
+                session.model_used = cached.model_used
+                session.duration_ms = 0
+                await storage.update_session(bg, session)
+                await bg.commit()
+                logger.info("Session %s: cache hit from %s", session_id[:8], cached.id[:8])
+                return
+            session.input_hash = input_hash
+
             hypothesis = await storage.get_hypothesis(bg, session.hypothesis_id)
             if hypothesis is None:
                 raise ValueError(f"Гипотеза {session.hypothesis_id} не найдена")
@@ -343,6 +372,7 @@ async def run_session(session_id: str) -> None:
                 session_fresh.transcript = session.transcript
                 session_fresh.duration_ms = int((time.monotonic() - t_start) * 1000)
                 session_fresh.model_used = session.model_used
+                session_fresh.input_hash = session.input_hash
                 await storage.update_session(bg, session_fresh)
                 await bg.commit()
 

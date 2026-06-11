@@ -231,6 +231,7 @@ class Session(BaseModel):
     error: Optional[str] = None
     model_used: Optional[str] = None
     duration_ms: Optional[int] = None
+    input_hash: Optional[str] = None
     created_at: datetime.datetime = Field(default_factory=datetime.datetime.utcnow)
 
 
