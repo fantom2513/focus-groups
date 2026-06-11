@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     llm_ssl_verify: bool = Field(default=True, validation_alias="VLLM_SSL_VERIFY")
     llm_cooldown_seconds: float = Field(default=1.0, validation_alias="FG_LLM_COOLDOWN_SECONDS")
     llm_summary_temperature: float = Field(default=0.3, validation_alias="FG_LLM_SUMMARY_TEMPERATURE")
+    llm_seed: int | None = Field(default=None, validation_alias="FG_LLM_SEED")
 
     # PostgreSQL
     focus_groups_database_url: str | None = Field(default=None, alias="FOCUS_GROUPS_DATABASE_URL")

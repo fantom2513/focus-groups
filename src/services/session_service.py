@@ -50,6 +50,7 @@ def _make_client(mode: ResponseFormatMode = "json_schema", temperature: float | 
         temperature=temperature if temperature is not None else settings.llm_temperature,
         response_format_mode=effective_mode,
         ssl_verify=settings.llm_ssl_verify,
+        seed=settings.llm_seed,
     )
 
 

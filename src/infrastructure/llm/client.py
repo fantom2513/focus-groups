@@ -85,11 +85,13 @@ class VLLMClient:
         temperature: float = 0.1,
         response_format_mode: ResponseFormatMode = "json_schema",
         ssl_verify: bool = True,
+        seed: int | None = None,
     ):
         self.url = re.sub(r"/chat/completions$", "", url.rstrip("/"))
         self.model = model
         self.timeout = timeout
         self.temperature = temperature
+        self.seed = seed
         self.response_format_mode = response_format_mode
         headers = {"Content-Type": "application/json"}
         if api_key:
@@ -121,6 +123,8 @@ class VLLMClient:
             "temperature": self.temperature,
             "stream": False,
         }
+        if self.seed is not None:
+            payload["seed"] = self.seed
         if self.response_format_mode == "json_schema":
             payload["response_format"] = _build_response_format(schema)
         elif self.response_format_mode == "json_object":
